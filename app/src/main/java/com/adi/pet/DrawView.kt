@@ -1,0 +1,123 @@
+package com.adi.pet
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.view.MotionEvent
+import android.view.View
+import kotlin.math.abs
+
+/** 128x64 one-bit drawing pad. Whatever is drawn here is what the OLED shows while streaming. */
+class DrawView(ctx: Context) : View(ctx) {
+    val px = BooleanArray(Proto.W * Proto.H)
+    var erase = false
+    var onChange: (() -> Unit)? = null
+
+    private val paint = Paint()
+    private var lastX = -1
+    private var lastY = -1
+
+    override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+        val w = MeasureSpec.getSize(widthSpec)
+        setMeasuredDimension(w, w / 2)
+    }
+
+    override fun onDraw(c: Canvas) {
+        val cell = width / Proto.W.toFloat()
+        paint.color = Color.BLACK
+        c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+        paint.color = Color.WHITE
+        for (y in 0 until Proto.H) {
+            for (x in 0 until Proto.W) {
+                if (px[y * Proto.W + x]) c.drawRect(x * cell, y * cell, (x + 1) * cell, (y + 1) * cell, paint)
+            }
+        }
+        paint.color = Color.parseColor("#3A3F58")
+        paint.style = Paint.Style.STROKE
+        c.drawRect(0f, 0f, width.toFloat() - 1f, height.toFloat() - 1f, paint)
+        paint.style = Paint.Style.FILL
+    }
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        val cell = width / Proto.W.toFloat()
+        val x = (e.x / cell).toInt().coerceIn(0, Proto.W - 1)
+        val y = (e.y / cell).toInt().coerceIn(0, Proto.H - 1)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                parent?.requestDisallowInterceptTouchEvent(true)
+                lastX = x; lastY = y
+                dot(x, y)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                line(lastX, lastY, x, y)
+                lastX = x; lastY = y
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> lastX = -1
+        }
+        invalidate()
+        onChange?.invoke()
+        return true
+    }
+
+    private fun dot(x: Int, y: Int) {
+        for (dy in 0..1) for (dx in 0..1) {
+            val xx = x + dx
+            val yy = y + dy
+            if (xx in 0 until Proto.W && yy in 0 until Proto.H) px[yy * Proto.W + xx] = !erase
+        }
+    }
+
+    private fun line(x0: Int, y0: Int, x1: Int, y1: Int) {
+        var x = x0
+        var y = y0
+        val dx = abs(x1 - x0)
+        val dy = -abs(y1 - y0)
+        val sx = if (x0 < x1) 1 else -1
+        val sy = if (y0 < y1) 1 else -1
+        var err = dx + dy
+        while (true) {
+            dot(x, y)
+            if (x == x1 && y == y1) break
+            val e2 = 2 * err
+            if (e2 >= dy) { err += dy; x += sx }
+            if (e2 <= dx) { err += dx; y += sy }
+        }
+    }
+
+    fun clear() {
+        px.fill(false)
+        invalidate()
+        onChange?.invoke()
+    }
+
+    fun invert() {
+        for (i in px.indices) px[i] = !px[i]
+        invalidate()
+        onChange?.invoke()
+    }
+
+    /** Draws text centred on the pad (lit pixels are added to what is already there). */
+    fun stamp(text: String) {
+        if (text.isEmpty()) return
+        val bmp = Bitmap.createBitmap(Proto.W, Proto.H, Bitmap.Config.ARGB_8888)
+        val cv = Canvas(bmp)
+        cv.drawColor(Color.BLACK)
+        val p = Paint()
+        p.color = Color.WHITE
+        p.isAntiAlias = false
+        p.typeface = Typeface.DEFAULT_BOLD
+        p.textSize = 30f
+        while (p.measureText(text) > 120f && p.textSize > 8f) p.textSize -= 2f
+        val fm = p.fontMetrics
+        cv.drawText(text, (Proto.W - p.measureText(text)) / 2f, Proto.H / 2f - (fm.ascent + fm.descent) / 2f, p)
+        for (y in 0 until Proto.H) for (x in 0 until Proto.W) {
+            if (Color.red(bmp.getPixel(x, y)) > 127) px[y * Proto.W + x] = true
+        }
+        bmp.recycle()
+        invalidate()
+        onChange?.invoke()
+    }
+}

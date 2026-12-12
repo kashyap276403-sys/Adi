@@ -1,0 +1,15 @@
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+*.jks
+*.keystore
+key.properties
+
+# local secrets: never commit tokens
+.env
+*.env
+secrets.properties
+*.token
+google-services.json
