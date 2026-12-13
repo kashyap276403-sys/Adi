@@ -167,6 +167,21 @@ class MainActivity : Activity(), BleClient.Listener {
         renderStatus()
     }
 
+    override fun onResume() {
+        super.onResume()
+        // open the app and it links by itself: no scan, straight to the last pet
+        h.postDelayed({ autoConnect() }, 250)
+    }
+
+    private fun autoConnect() {
+        if (ble.state != BleClient.State.IDLE) return
+        if (!hasPermissions() || !ble.isBluetoothOn()) return
+        if (!prefs.getBoolean("auto", true)) return
+        val addr = prefs.getString("last", null) ?: return
+        val d = ble.deviceFor(addr) ?: return
+        connectTo(d)
+    }
+
     override fun onDestroy() {
         converter?.cancelled = true
         ble.listener = null
@@ -251,7 +266,7 @@ class MainActivity : Activity(), BleClient.Listener {
         secretEdit = edit("App secret", prefs.getString("secret", "849273") ?: "849273")
         v.addView(secretEdit, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
         v.addView(section("Device"))
-        v.addView(hbox(btn("Scan", ACCENT_BG) { startScan() }, btn("Disconnect") { ble.disconnect() }))
+        v.addView(hbox(btn("Scan", ACCENT_BG) { startScan() }, btn("Disconnect") { prefs.edit().putBoolean("auto", false).apply(); ble.disconnect() }))
         v.addView(hbox(
             btn("Reconnect last") { reconnectLast() },
             btn("Forget pairing", DANGER_BG) { forgetLast() }
@@ -293,7 +308,7 @@ class MainActivity : Activity(), BleClient.Listener {
 
     private fun connectTo(d: BluetoothDevice) {
         val secret = secretEdit.text.toString()
-        prefs.edit().putString("secret", secret).putString("last", d.address).apply()
+        prefs.edit().putString("secret", secret).putString("last", d.address).putBoolean("auto", true).apply()
         ble.connect(d, secret)
     }
 

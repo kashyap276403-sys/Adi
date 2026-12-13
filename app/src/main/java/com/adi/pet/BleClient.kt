@@ -61,6 +61,13 @@ class BleClient(private val ctx: Context) {
     private var bondTarget: BluetoothDevice? = null
     private var bondRxRegistered = false
 
+    // fast reconnect: remember the target and retry quietly if the link drops by itself
+    private var lastDev: BluetoothDevice? = null
+    private var userDisc = true
+    private var noRetry = false
+    private var retry = 0
+    private val retryRun = Runnable { lastDev?.let { if (!userDisc) openGatt(it) } }
+
     // ---- serial operation queue ----
     private class Op(val tag: String, val run: () -> Boolean)
 
@@ -184,6 +191,11 @@ class BleClient(private val ctx: Context) {
 
     fun connect(dev: BluetoothDevice, appSecret: String) {
         secret = appSecret
+        lastDev = dev
+        userDisc = false
+        noRetry = false
+        retry = 0
+        h.removeCallbacks(retryRun)
         stopScan()
         close()
         if (dev.bondState == BluetoothDevice.BOND_BONDED) {
@@ -213,6 +225,8 @@ class BleClient(private val ctx: Context) {
     }
 
     fun disconnect() {
+        userDisc = true
+        h.removeCallbacks(retryRun)
         unregisterBondRx()
         close()
         setState(State.IDLE, "Disconnected")
@@ -253,11 +267,19 @@ class BleClient(private val ctx: Context) {
                 if (g != gatt) return@post
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
                     log("connected, discovering services")
-                    h.postDelayed({ gatt?.discoverServices() }, 500)
+                    // no 500 ms wait: the bond already exists at this point, discovery can start at once
+                    h.postDelayed({ gatt?.discoverServices() }, 60)
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     log("disconnected (status $status)")
                     close()
-                    setState(State.IDLE, "Disconnected")
+                    if (!userDisc && !noRetry && retry < 5 && lastDev != null) {
+                        retry++
+                        setState(State.CONNECTING, "Link lost, reconnecting ($retry/5)...")
+                        h.removeCallbacks(retryRun)
+                        h.postDelayed(retryRun, if (retry == 1) 150L else 600L * retry)
+                    } else {
+                        setState(State.IDLE, "Disconnected")
+                    }
                 }
             }
         }
@@ -330,12 +352,26 @@ class BleClient(private val ctx: Context) {
         for (u in listOf(Ble.CMD, Ble.STATUS, Ble.STORAGE, Ble.STREAM, Ble.OTA_CTRL, Ble.OTA_DATA)) {
             svc.getCharacteristic(u)?.let { chars[u] = it }
         }
-        enqueue("mtu") { g.requestMtu(Ble.WANT_MTU) }
+        // fastest link first: short connection interval, 2M PHY, then the big MTU
         enqueue("prio") {
             g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
             h.post { opDone() }
             true
         }
+        enqueue("phy") {
+            try {
+                g.setPreferredPhy(
+                    BluetoothDevice.PHY_LE_2M_MASK or BluetoothDevice.PHY_LE_1M_MASK,
+                    BluetoothDevice.PHY_LE_2M_MASK or BluetoothDevice.PHY_LE_1M_MASK,
+                    BluetoothDevice.PHY_OPTION_NO_PREFERRED
+                )
+            } catch (e: Exception) {
+                log("2M PHY not available")
+            }
+            h.postDelayed({ opDone() }, 120)
+            true
+        }
+        enqueue("mtu") { g.requestMtu(Ble.WANT_MTU) }
         for (u in listOf(Ble.CMD, Ble.STATUS, Ble.OTA_CTRL)) {
             enqueue("cccd") { enableNotify(g, u) }
         }
@@ -360,7 +396,12 @@ class BleClient(private val ctx: Context) {
         when (u) {
             Ble.CMD -> {
                 val text = String(v, Charsets.UTF_8)
-                if (text.startsWith("OK:AUTH")) setState(State.AUTHED, "Connected")
+                if (text.startsWith("OK:AUTH")) {
+                    retry = 0
+                    setState(State.AUTHED, "Connected")
+                }
+                // wrong secret: do not hammer the pet, it locks out after 3 tries
+                if (text.startsWith("ERR:") && text.contains("AUTH")) noRetry = true
                 listener?.onCmd(text)
             }
             Ble.STATUS -> listener?.onStatus(String(v, Charsets.UTF_8))
