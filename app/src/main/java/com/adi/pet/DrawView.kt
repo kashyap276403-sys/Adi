@@ -6,6 +6,9 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import android.view.MotionEvent
 import android.view.View
 import kotlin.math.abs
@@ -15,6 +18,7 @@ class DrawView(ctx: Context) : View(ctx) {
     val px = BooleanArray(Proto.W * Proto.H)
     var erase = false
     var onChange: (() -> Unit)? = null
+    var onUserDraw: (() -> Unit)? = null
 
     private val paint = Paint()
     private var lastX = -1
@@ -48,6 +52,7 @@ class DrawView(ctx: Context) : View(ctx) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
+                onUserDraw?.invoke()
                 lastX = x; lastY = y
                 dot(x, y)
             }
@@ -98,6 +103,41 @@ class DrawView(ctx: Context) : View(ctx) {
         invalidate()
         onChange?.invoke()
     }
+
+    /** Replaces the pad with [text], word-wrapped and sized as large as fits (used by live typing). */
+    fun setText(text: String) {
+        px.fill(false)
+        if (text.isNotEmpty()) {
+            val bmp = Bitmap.createBitmap(Proto.W, Proto.H, Bitmap.Config.ARGB_8888)
+            val cv = Canvas(bmp)
+            cv.drawColor(Color.BLACK)
+            val tp = TextPaint()
+            tp.color = Color.WHITE
+            tp.isAntiAlias = false
+            tp.typeface = Typeface.DEFAULT_BOLD
+            var size = 40f
+            tp.textSize = size
+            var layout = buildLayout(text, tp)
+            while (layout.height > Proto.H - 2 && size > 8f) {
+                size -= 2f
+                tp.textSize = size
+                layout = buildLayout(text, tp)
+            }
+            cv.translate(2f, (Proto.H - layout.height) / 2f)
+            layout.draw(cv)
+            for (y in 0 until Proto.H) for (x in 0 until Proto.W) {
+                if (Color.red(bmp.getPixel(x, y)) > 127) px[y * Proto.W + x] = true
+            }
+            bmp.recycle()
+        }
+        invalidate()
+        onChange?.invoke()
+    }
+
+    private fun buildLayout(text: String, tp: TextPaint): StaticLayout =
+        StaticLayout.Builder.obtain(text, 0, text.length, tp, Proto.W - 4)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .build()
 
     /** Draws text centred on the pad (lit pixels are added to what is already there). */
     fun stamp(text: String) {

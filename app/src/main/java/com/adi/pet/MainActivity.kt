@@ -8,6 +8,9 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
+import android.text.Editable
+import android.text.TextWatcher
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -21,11 +24,18 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import android.content.res.ColorStateList
 import java.util.TimeZone
 
 class MainActivity : Activity(), BleClient.Listener {
+
+    private companion object {
+        const val REQ_ANIM = 43
+        const val REQ_VIDEO = 44
+    }
 
     private lateinit var ble: BleClient
     private lateinit var prefs: SharedPreferences
@@ -63,6 +73,36 @@ class MainActivity : Activity(), BleClient.Listener {
     private var firstFrame = true
     private var frameDirty = true
     private var lastSend = 0L
+
+    // player: animation.h / ZIP and video share one frame list
+    private enum class Src { PAD, ANIM, VIDEO }
+    private var src = Src.PAD
+    private var loadedSrc = Src.PAD
+    private var rawFrames: List<ByteArray> = emptyList()   // as read from animation.h
+    private var frames: List<ByteArray> = emptyList()      // SSD1306 page layout, ready to send
+    private var playName = ""
+    private var frameIdx = 0
+    private var playing = false
+    private var pendingPlay = false
+    private var playFps = 15
+    private var lastAdv = 0L
+    private var rowsMsb = true
+    private var invertFrames = false
+    private var ditherVideo = true
+    private var converter: VideoConverter? = null
+    private var liveTyping = false
+    private lateinit var animInfo: TextView
+    private lateinit var playInfo: TextView
+    private lateinit var scrub: SeekBar
+    private lateinit var fpsBar: SeekBar
+    private lateinit var fpsText: TextView
+    private lateinit var playBtn: TextView
+    private lateinit var layoutBtn: TextView
+    private lateinit var invertBtn: TextView
+    private lateinit var ditherBtn: TextView
+    private lateinit var liveBtn: TextView
+    private lateinit var vidBar: ProgressBar
+    private lateinit var vidText: TextView
 
     // OTA state
     private var binBytes: ByteArray? = null
@@ -128,6 +168,7 @@ class MainActivity : Activity(), BleClient.Listener {
     }
 
     override fun onDestroy() {
+        converter?.cancelled = true
         ble.listener = null
         ble.disconnect()
         super.onDestroy()
@@ -334,12 +375,13 @@ class MainActivity : Activity(), BleClient.Listener {
         v.addView(label("Start the stream, then draw. The pad is the 128x64 screen. Button 1 or a left touch on the pet stops it.", 12f, DIM))
         draw = DrawView(this)
         draw.onChange = { frameDirty = true }
+        draw.onUserDraw = { if (src != Src.PAD) stopPlayer() }
         v.addView(draw, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
         streamBtn = btn("Start stream", ACCENT_BG) { toggleStream() }
         v.addView(streamBtn, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
         v.addView(hbox(
-            btn("Clear") { draw.clear() },
-            btn("Invert") { draw.invert() },
+            btn("Clear") { padMode(); draw.clear() },
+            btn("Invert") { padMode(); draw.invert() },
             btn("Pen / eraser") {
                 draw.erase = !draw.erase
                 toast(if (draw.erase) "Eraser" else "Pen")
@@ -347,8 +389,258 @@ class MainActivity : Activity(), BleClient.Listener {
         ))
         streamText = edit("Text to stamp", "HI")
         v.addView(streamText)
-        v.addView(btn("Stamp text") { draw.stamp(streamText.text.toString()) })
+        liveBtn = btn("Live typing: off") { toggleLive() }
+        v.addView(hbox(btn("Stamp text") { padMode(); draw.stamp(streamText.text.toString()) }, liveBtn))
+        streamText.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                if (liveTyping) liveText(s?.toString() ?: "")
+            }
+        })
+
+        v.addView(section("Play ZIP / animation.h"))
+        v.addView(label("Pick a .zip (for example KOLAVERI.zip) or an animation.h with 1024-byte frames, 128x64, MSB first. Nothing is flashed, frames go live over BLE.", 12f, DIM))
+        v.addView(btn("Choose .zip / .h", ACCENT_BG) { pickFile(REQ_ANIM, "*/*") }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+        animInfo = label("Nothing loaded", 12f, TXT, mono = true)
+        v.addView(card(animInfo), LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) })
+        layoutBtn = btn("Frames: rows, MSB") { toggleLayout() }
+        invertBtn = btn("Invert: off") { toggleInvert() }
+        v.addView(hbox(layoutBtn, invertBtn))
+
+        v.addView(section("Play video (MP4)"))
+        v.addView(label("The video is converted to 128x64, 1 bit (shrunk to fit, black bars) and then streamed. Long clips take a while to convert. The phone screen stays on.", 12f, DIM))
+        ditherBtn = btn("Dither: on") { toggleDither() }
+        v.addView(hbox(btn("Choose video", ACCENT_BG) { pickFile(REQ_VIDEO, "video/*") }, ditherBtn),
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+        vidBar = progress()
+        v.addView(vidBar)
+        vidText = label("", 12f, DIM)
+        v.addView(vidText)
+        v.addView(btn("Cancel conversion", DANGER_BG) { converter?.cancelled = true })
+
+        v.addView(section("Player"))
+        playInfo = label("Nothing loaded", 13f, TXT, mono = true)
+        v.addView(card(playInfo))
+        scrub = SeekBar(this)
+        tint(scrub)
+        scrub.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser && frames.isNotEmpty()) {
+                    frameIdx = progress.coerceIn(0, frames.size - 1)
+                    frameDirty = true
+                    updatePlayUi(false)
+                }
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        v.addView(scrub, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) })
+        fpsText = label("FPS: $playFps", 12f, DIM)
+        v.addView(fpsText)
+        fpsBar = SeekBar(this)
+        tint(fpsBar)
+        fpsBar.max = 15                       // 10 .. 25 fps
+        fpsBar.progress = playFps - 10
+        fpsBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                playFps = 10 + progress
+                fpsText.text = "FPS: $playFps"
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        v.addView(fpsBar)
+        playBtn = btn("Play", ACCENT_BG) { togglePlay() }
+        v.addView(hbox(playBtn, btn("Back to pad") { stopPlayer() }))
         return v
+    }
+
+    private fun tint(sb: SeekBar) {
+        sb.progressTintList = ColorStateList.valueOf(ACCENT)
+        sb.thumbTintList = ColorStateList.valueOf(ACCENT)
+        sb.progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#33FFFFFF"))
+    }
+
+    private fun padMode() {
+        if (src != Src.PAD) stopPlayer()
+    }
+
+    private fun pickFile(code: Int, mime: String) {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+        i.addCategory(Intent.CATEGORY_OPENABLE)
+        i.type = mime
+        startActivityForResult(i, code)
+    }
+
+    private fun displayName(uri: Uri): String {
+        var name = "file"
+        try {
+            contentResolver.query(uri, null, null, null, null)?.use { c ->
+                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && c.moveToFirst()) name = c.getString(idx)
+            }
+        } catch (_: Exception) {
+        }
+        return name
+    }
+
+    /** Screen stays on while streaming, converting a video or running an update. */
+    private fun updateKeepOn() {
+        val on = streaming || converter != null || ota?.isRunning == true
+        if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    // ----- live typing
+    private fun toggleLive() {
+        liveTyping = !liveTyping
+        liveBtn.text = if (liveTyping) "Live typing: on" else "Live typing: off"
+        liveBtn.setTextColor(if (liveTyping) ACCENT else TXT)
+        if (liveTyping) {
+            if (!streaming) toast("Start the stream to see the text on the pet")
+            liveText(streamText.text.toString())
+        }
+    }
+
+    /** Every keystroke replaces the pad with the typed text, the stream tick sends it right away. */
+    private fun liveText(t: String) {
+        if (src != Src.PAD) stopPlayer()
+        draw.setText(t)
+    }
+
+    // ----- animation.h / ZIP
+    private fun loadAnim(uri: Uri) {
+        val name = displayName(uri)
+        animInfo.text = "Reading $name ..."
+        Thread {
+            val res: AnimLoad = try {
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                if (bytes == null) AnimLoad(name, emptyList(), "Could not open the file") else Anim.load(name, bytes)
+            } catch (t: Throwable) {
+                AnimLoad(name, emptyList(), "Could not read the file: ${t.message}")
+            }
+            h.post { applyAnim(res) }
+        }.start()
+    }
+
+    private fun applyAnim(r: AnimLoad) {
+        if (r.error != null) {
+            animInfo.text = r.error
+            toast(r.error)
+            return
+        }
+        rawFrames = r.frames
+        rebuildAnimFrames()
+        loadedSrc = Src.ANIM
+        src = Src.ANIM
+        playName = r.name
+        frameIdx = 0
+        playing = false
+        frameDirty = true
+        animInfo.text = "${r.name}\n${r.frames.size} frames, about ${String.format("%.1f", r.frames.size / 15.0)} s at 15 fps"
+        updatePlayUi(true)
+    }
+
+    private fun rebuildAnimFrames() {
+        frames = rawFrames.map { if (rowsMsb) Anim.rowMsbToPages(it) else it }
+    }
+
+    private fun toggleLayout() {
+        rowsMsb = !rowsMsb
+        layoutBtn.text = if (rowsMsb) "Frames: rows, MSB" else "Frames: pages"
+        if (loadedSrc == Src.ANIM && rawFrames.isNotEmpty()) {
+            rebuildAnimFrames()
+            frameDirty = true
+        }
+    }
+
+    private fun toggleInvert() {
+        invertFrames = !invertFrames
+        invertBtn.text = if (invertFrames) "Invert: on" else "Invert: off"
+        frameDirty = true
+    }
+
+    private fun toggleDither() {
+        ditherVideo = !ditherVideo
+        ditherBtn.text = if (ditherVideo) "Dither: on" else "Dither: off (threshold)"
+    }
+
+    // ----- video
+    private fun startVideo(uri: Uri) {
+        if (converter != null) { toast("A video is already being converted"); return }
+        val name = displayName(uri)
+        val fps = playFps
+        vidBar.progress = 0
+        vidText.text = "Opening $name ..."
+        val c = VideoConverter(this, uri, fps, ditherVideo,
+            { done, total ->
+                vidBar.progress = if (total > 0) done * 100 / total else 0
+                vidText.text = "Converting $done / $total frames"
+            },
+            { fr, note, err ->
+                converter = null
+                updateKeepOn()
+                if (err != null) {
+                    vidText.text = err
+                    toast(err)
+                } else {
+                    frames = fr
+                    loadedSrc = Src.VIDEO
+                    src = Src.VIDEO
+                    playName = name
+                    frameIdx = 0
+                    playing = false
+                    frameDirty = true
+                    fpsBar.progress = fps - 10          // plays at the speed it was converted for
+                    vidBar.progress = 100
+                    vidText.text = "${fr.size} frames at $fps fps" + (if (note != null) "\n$note" else "")
+                    updatePlayUi(true)
+                }
+            })
+        converter = c
+        updateKeepOn()
+        c.start()
+    }
+
+    // ----- player
+    private fun togglePlay() {
+        if (frames.isEmpty()) { toast("Load a ZIP, .h or video first"); return }
+        if (!authed()) return
+        src = loadedSrc
+        if (!streaming) {
+            pendingPlay = true               // startStreamLoop() begins playback once the pet confirms
+            ble.command("STREAM_START")
+            return
+        }
+        playing = !playing
+        lastAdv = System.currentTimeMillis()
+        frameDirty = true
+        updatePlayUi(false)
+    }
+
+    private fun stopPlayer() {
+        playing = false
+        pendingPlay = false
+        src = Src.PAD
+        frameDirty = true
+        updatePlayUi(false)
+    }
+
+    private fun updatePlayUi(resetBar: Boolean) {
+        playBtn.text = if (playing) "Pause" else "Play"
+        if (frames.isEmpty()) {
+            playInfo.text = "Nothing loaded"
+            return
+        }
+        if (resetBar) scrub.max = (frames.size - 1).coerceAtLeast(1)
+        if (scrub.progress != frameIdx) scrub.progress = frameIdx
+        val mode = when {
+            src == Src.PAD -> "pad (player idle)"
+            playing -> "playing"
+            else -> "paused"
+        }
+        playInfo.text = "$playName\nframe ${frameIdx + 1} / ${frames.size}   $mode"
     }
 
     private fun toggleStream() {
@@ -366,32 +658,50 @@ class MainActivity : Activity(), BleClient.Listener {
         firstFrame = true
         frameDirty = true
         streamBtn.text = "Stop stream"
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (pendingPlay && frames.isNotEmpty()) {
+            pendingPlay = false
+            src = loadedSrc
+            playing = true
+            lastAdv = System.currentTimeMillis()
+            updatePlayUi(false)
+        }
+        updateKeepOn()
         h.removeCallbacks(streamTick)
         h.post(streamTick)
     }
 
     private fun stopStreamLoop() {
         streaming = false
+        playing = false
+        pendingPlay = false
         streamBtn.text = "Start stream"
         h.removeCallbacks(streamTick)
-        if (ota == null) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (frames.isNotEmpty()) updatePlayUi(false)
+        updateKeepOn()
     }
 
     private val streamTick = object : Runnable {
         override fun run() {
             if (!streaming) return
             val now = System.currentTimeMillis()
+            val playerOn = src != Src.PAD && frames.isNotEmpty()
+            if (playerOn && playing && now - lastAdv >= 1000L / playFps) {
+                lastAdv = now                      // time based: a backed-up link drops frames instead of slowing down
+                frameIdx = (frameIdx + 1) % frames.size
+                frameDirty = true
+                updatePlayUi(false)
+            }
             // keep-alive every 500 ms so the pet's 2 s timeout never fires, skip frames if the link is backed up
             if ((frameDirty || now - lastSend > 500) && ble.pending("strm") <= 6) {
-                val frame = Proto.packFrame(draw.px)
+                var frame = if (playerOn) frames[frameIdx] else Proto.packFrame(draw.px)
+                if (playerOn && invertFrames) frame = Anim.invert(frame)
                 for (p in Proto.streamPackets(frame, streamSeq, firstFrame, ble.mtu)) ble.writeNr(Ble.STREAM, p, "strm")
                 streamSeq = (streamSeq + 1) and 0xFF
                 firstFrame = false
                 frameDirty = false
                 lastSend = now
             }
-            h.postDelayed(this, 100)
+            h.postDelayed(this, 30)
         }
     }
 
@@ -500,8 +810,12 @@ class MainActivity : Activity(), BleClient.Listener {
     @Deprecated("simple file picker")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != 42 || resultCode != RESULT_OK) return
-        val uri = data?.data ?: return
+        if (resultCode != RESULT_OK) return
+        val picked = data?.data ?: return
+        if (requestCode == REQ_ANIM) { loadAnim(picked); return }
+        if (requestCode == REQ_VIDEO) { startVideo(picked); return }
+        if (requestCode != 42) return
+        val uri = picked
         try {
             val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return
             var name = "file"
@@ -542,9 +856,9 @@ class MainActivity : Activity(), BleClient.Listener {
             { ok, msg ->
                 otaText.text = msg
                 if (ok) otaBar.progress = 100
-                if (!streaming) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 toast(msg)
                 ota = null
+                updateKeepOn()
             })
         ota = u
         // a short pause lets the stream-stop command go out first

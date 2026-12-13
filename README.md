@@ -22,7 +22,11 @@ OLED SDA 6 / SCL 7, touch Top 5 / Left 3 / Right 4, buttons 0 and 1, `BATTERY_MO
 
 - **Connect**: scan, passkey pairing, app-secret handshake, reconnect, forget pairing, log.
 - **Control**: status, 13 moods, Home/Menu, message popup, study timer, alarm, mute and key lock, display off/on, time sync.
-- **Stream**: draw or stamp text on a 128x64 pad and see it live on the pet's OLED.
+- **Stream**: draw or stamp text on a 128x64 pad and see it live on the pet's OLED. Also:
+  - **Live typing** toggle: every letter typed in the text box appears on the pet at once (wrapped and auto-sized).
+  - **Play ZIP / animation.h**: pick a `.zip` (e.g. `KOLAVERI.zip`) or a `.h` with 1024-byte frames (128x64, row-major, MSB first). Play/Pause, FPS 10-25, frame scrubber, loop. Toggles for page-layout frames and invert if a file looks wrong. Hex (`0x..`) and binary (`0b..`) values are read, decimal tables are not.
+  - **Play video (MP4)**: pick a video from the gallery, it is shrunk to fit 128x64, converted to 1 bit (Bayer dither or threshold) and streamed. Up to 3000 frames (200 s at 15 fps) are converted first, then it plays with the same controls. The phone screen stays on while converting and streaming.
+  Nothing is flashed, all of it goes over the live BLE stream. Real frame rate depends on the BLE link, a busy link drops frames instead of slowing the clip.
 - **Storage**: flash and slot info, LittleFS files with delete, erase the old OTA slot.
 - **Update**: BLE firmware upload (progress, CRC, resend on gaps) and Wi-Fi backup on/off.
 
