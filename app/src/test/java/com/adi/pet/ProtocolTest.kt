@@ -89,12 +89,19 @@ class ProtocolTest {
     @Test
     fun parsesStatusJson() {
         val s = StatusInfo.parse(
-            """{"v":"1.0.0","mode":"PET","mood":"NEUTRAL","scr":1,"bat":87,"mv":3987,"wifi":"OFF","ip":"",
-               "strm":0,"ota":"idle","heap":187432,"up":123,"badge":"ADI","auth":1}"""
+            """{"v":"1.0.0","mode":"HOME","mood":"DJ","scr":1,"bat":87,"mv":3987,"wifi":"OFF","ip":"",
+               "strm":0,"ota":"idle","heap":187432,"up":123,"mute":1,"lock":0,"tmr":1500,"run":1,
+               "clk":"12:34","auth":1}"""
         )
         assertNotNull(s)
-        assertEquals("PET", s!!.mode)
+        assertEquals("HOME", s!!.mode)
+        assertEquals("DJ", s.mood)
         assertEquals(87, s.battery)
+        assertEquals(1500L, s.timerSec)
+        assertTrue(s.timerRunning)
+        assertTrue(s.mute)
+        assertTrue(!s.keyLock)
+        assertEquals("12:34", s.clock)
         assertTrue(s.screenOn)
         assertTrue(s.authed)
         assertNull(StatusInfo.parse("not json"))

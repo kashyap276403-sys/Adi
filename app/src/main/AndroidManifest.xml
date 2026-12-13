@@ -14,7 +14,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="ADI Pet"
+        android:label="ECHO OS"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
         <activity

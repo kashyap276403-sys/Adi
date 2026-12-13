@@ -1,0 +1,80 @@
+name: Build ECHO OS Firmware
+
+on:
+  push:
+    paths:
+      - "esp32-firmware/**"
+      - ".github/workflows/build_firmware.yml"
+  pull_request:
+    paths:
+      - "esp32-firmware/**"
+      - ".github/workflows/build_firmware.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ runner.os }}-${{ hashFiles('esp32-firmware/platformio.ini') }}
+
+      - name: Install PlatformIO Core and esptool
+        run: pip install platformio esptool==4.8.1
+
+      - name: Build firmware
+        run: pio run -d esp32-firmware
+
+      - name: Package binaries
+        run: |
+          BUILD=esp32-firmware/.pio/build/esp32-c3-devkitm-1
+          BOOT_APP0="$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin"
+          mkdir -p dist
+          # Full image for first-time USB flashing at offset 0x0
+          python -m esptool --chip esp32c3 merge_bin -o dist/echo_factory.bin \
+            --flash_mode keep --flash_freq keep --flash_size keep \
+            0x0 "$BUILD/bootloader.bin" \
+            0x8000 "$BUILD/partitions.bin" \
+            0xe000 "$BOOT_APP0" \
+            0x10000 "$BUILD/firmware.bin"
+          # App-only image for OTA (/update)
+          mv "$BUILD/firmware.bin" dist/echo_firmware.bin
+
+      - name: Upload OTA firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo_firmware
+          path: dist/echo_firmware.bin
+          if-no-files-found: error
+
+      - name: Upload factory image
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo_factory
+          path: dist/echo_factory.bin
+          if-no-files-found: error
+
+      - name: Publish firmware (direct download links)
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete firmware-build --yes --cleanup-tag || true
+          gh release create firmware-build dist/echo_firmware.bin dist/echo_factory.bin --prerelease \
+            --title "ECHO OS firmware build" \
+            --notes "ESP32-C3 firmware built from commit $GITHUB_SHA. echo_firmware.bin = OTA update (app only, use the app's Update tab). echo_factory.bin = first USB flash at 0x0. Untested on hardware." \
+            --target "$GITHUB_SHA"

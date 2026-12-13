@@ -15,14 +15,21 @@ data class StatusInfo(
     val ota: String,
     val heap: Long,
     val uptime: Long,
-    val badge: String,
+    val mute: Boolean,
+    val keyLock: Boolean,
+    val timerSec: Long,
+    val timerRunning: Boolean,
+    val clock: String,
     val authed: Boolean
 ) {
     fun summary(): String {
-        val bat = if (battery >= 0) "$battery% (" + String.format("%.2f", millivolts / 1000.0) + "V)" else "n/a"
-        return "$mode / $mood   battery $bat\n" +
-            "screen ${if (screenOn) "on" else "off"}   Wi-Fi $wifi${if (ip.isNotEmpty()) " $ip" else ""}\n" +
-            "FW $version   badge \"$badge\"   up ${uptime}s"
+        val bat = if (battery >= 0) "$battery%" + (if (millivolts > 0) " (" + String.format("%.2f", millivolts / 1000.0) + "V)" else "") else "n/a"
+        val tmr = String.format("%02d:%02d", timerSec / 60, timerSec % 60)
+        return "screen $mode   mood $mood\n" +
+            "battery $bat   clock $clock\n" +
+            "timer $tmr ${if (timerRunning) "running" else "idle"}   mute ${if (mute) "on" else "off"}   lock ${if (keyLock) "on" else "off"}\n" +
+            "display ${if (screenOn) "on" else "off"}   Wi-Fi $wifi${if (ip.isNotEmpty()) " $ip" else ""}\n" +
+            "FW $version   up ${uptime}s"
     }
 
     companion object {
@@ -32,7 +39,8 @@ data class StatusInfo(
                 o.optString("v"), o.optString("mode"), o.optString("mood"), o.optInt("scr") == 1,
                 o.optInt("bat", -1), o.optInt("mv"), o.optString("wifi"), o.optString("ip"),
                 o.optInt("strm") == 1, o.optString("ota"), o.optLong("heap"), o.optLong("up"),
-                o.optString("badge"), o.optInt("auth") == 1
+                o.optInt("mute") == 1, o.optInt("lock") == 1, o.optLong("tmr"), o.optInt("run") == 1,
+                o.optString("clk"), o.optInt("auth") == 1
             )
         } catch (e: Exception) {
             null

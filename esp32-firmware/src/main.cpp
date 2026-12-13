@@ -1,0 +1,372 @@
+#include <Arduino.h>
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include <LittleFS.h>
+#include <esp_sleep.h>
+#include <esp_task_wdt.h>
+#include "config.h"
+#include "faces.h"
+#include "menu.h"
+#include "network_ota.h"
+#include "proto.h"
+
+static Adafruit_SSD1306 display(SCREEN_W, SCREEN_H, &Wire, -1);
+static bool displayOk = false;
+
+// ---------- Debounced input with multi-click and long press ----------
+struct InputEvent {
+  bool pressed = false;   // debounced press edge
+  bool longStart = false;
+  bool xlongStart = false;
+  bool released = false;
+  uint8_t clicks = 0;     // reported once the multi-click window closes
+};
+
+class Input {
+ public:
+  Input(uint8_t pin, bool activeLow, uint32_t longMs, uint32_t xlongMs = 0)
+      : pin_(pin), activeLow_(activeLow), longMs_(longMs), xlongMs_(xlongMs) {}
+
+  void begin() {
+    pinMode(pin_, activeLow_ ? INPUT_PULLUP : INPUT_PULLDOWN);
+    // Ignore anything already held at boot (e.g. the wake-up press)
+    raw_ = stable_ = read();
+    longFired_ = xlongFired_ = stable_;
+    changedAt_ = downAt_ = millis();
+    count_ = 0;
+  }
+
+  bool isDown() const { return stable_; }
+
+  // Swallow the current press so it produces no click or long press
+  void cancel() {
+    longFired_ = xlongFired_ = true;
+    count_ = 0;
+  }
+
+  InputEvent poll() {
+    InputEvent e;
+    uint32_t now = millis();
+    bool r = read();
+    if (r != raw_) {
+      raw_ = r;
+      changedAt_ = now;
+    }
+    if (r != stable_ && now - changedAt_ >= DEBOUNCE_MS) {
+      stable_ = r;
+      if (stable_) {
+        downAt_ = now;
+        longFired_ = xlongFired_ = false;
+        e.pressed = true;
+      } else {
+        e.released = true;
+        if (!longFired_) {
+          count_++;
+          releasedAt_ = now;
+        }
+      }
+    }
+    if (stable_ && !longFired_ && now - downAt_ >= longMs_) {
+      longFired_ = true;
+      count_ = 0;
+      e.longStart = true;
+    }
+    if (stable_ && xlongMs_ && !xlongFired_ && now - downAt_ >= xlongMs_) {
+      xlongFired_ = true;
+      e.xlongStart = true;
+    }
+    if (!stable_ && count_ && now - releasedAt_ >= MULTICLICK_MS) {
+      e.clicks = count_;
+      count_ = 0;
+    }
+    return e;
+  }
+
+ private:
+  bool read() const { return digitalRead(pin_) == (activeLow_ ? LOW : HIGH); }
+  uint8_t pin_;
+  bool activeLow_;
+  uint32_t longMs_, xlongMs_;
+  bool raw_ = false, stable_ = false, longFired_ = false, xlongFired_ = false;
+  uint32_t changedAt_ = 0, downAt_ = 0, releasedAt_ = 0;
+  uint8_t count_ = 0;
+};
+
+static Input touchLeft(PIN_TOUCH_LEFT, false, TOUCH_LONG_MS);
+static Input touchRight(PIN_TOUCH_RIGHT, false, TOUCH_LONG_MS, TOUCH_XLONG_MS);
+static Input touchTop(PIN_TOUCH_TOP, false, TOUCH_LONG_MS);
+static Input btn1(PIN_BTN_1, true, BTN1_LONG_MS);
+static Input btn2(PIN_BTN_2, true, BTN2_LONG_MS);
+static bool touchReady = false;
+
+// ---------- Battery ----------
+static int voltageToPct(float v) {
+  static const float volts[] = {3.30f, 3.60f, 3.70f, 3.75f, 3.80f, 3.90f, 4.00f, 4.10f, 4.20f};
+  static const int pct[] = {0, 8, 20, 35, 48, 65, 80, 92, 100};
+  if (v <= volts[0]) return 0;
+  for (int i = 1; i < 9; i++) {
+    if (v <= volts[i])
+      return pct[i - 1] + (int)((v - volts[i - 1]) / (volts[i] - volts[i - 1]) * (pct[i] - pct[i - 1]));
+  }
+  return 100;
+}
+
+static void readBattery(bool first) {
+#if BATTERY_MONITOR
+  uint32_t sum = 0;
+  for (int i = 0; i < 16; i++) sum += analogReadMilliVolts(PIN_BAT_ADC);
+  float v = (sum / 16) * BAT_DIVIDER_RATIO / 1000.0f;
+  G.voltage = first ? v : G.voltage * 0.9f + v * 0.1f;
+  G.batteryPct = voltageToPct(G.voltage);
+#else
+  (void)first;
+  (void)voltageToPct;
+  G.voltage = 0.0f;
+  G.batteryPct = 100;
+#endif
+}
+
+// ---------- Power ----------
+static void enterDeepSleep() {
+  wifiStop();
+  if (displayOk) {
+    display.clearDisplay();
+    display.setTextWrap(false);
+    display.setTextColor(SSD1306_WHITE);
+    centerText(display, "BYE!", 24, 2);
+    display.display();
+  }
+  // Wait for release, otherwise the chip wakes immediately
+  while (digitalRead(PIN_BTN_1) == LOW) {
+    esp_task_wdt_reset();
+    delay(10);
+  }
+  delay(100);
+  if (displayOk) {
+    display.clearDisplay();
+    display.display();
+    display.ssd1306_command(SSD1306_DISPLAYOFF);
+  }
+  esp_deep_sleep_enable_gpio_wakeup(1ULL << PIN_BTN_1, ESP_GPIO_WAKEUP_GPIO_LOW);
+  esp_deep_sleep_start();
+}
+
+// ---------- Input handling ----------
+static void handleButtons() {
+  InputEvent a = btn1.poll();
+  InputEvent b = btn2.poll();
+
+  if (a.pressed || b.pressed) {
+    if (G.screenOff) {   // first press only wakes the screen
+      screenSet(true);
+      btn1.cancel();
+      btn2.cancel();
+      return;
+    }
+    wakeUp();
+    if (G.alarmRinging) {
+      alarmDismiss();
+      btn1.cancel();
+      btn2.cancel();
+      return;
+    }
+  }
+
+  if (a.longStart && !G.bleOta) enterDeepSleep();
+  if (G.bleOta) return;   // no menu or reset keys while a firmware transfer runs
+
+  // Nokia-style navigation with two buttons.
+  //   Home:  BTN1 = open menu, BTN1 x2 = mute, BTN2 = key lock
+  //   Menu:  BTN1 = back, BTN2 = next, BTN2 x2 = open/select
+  //   Stream: BTN1 = stop the live stream
+  if (G.streaming) {
+    if (a.clicks == 1) G.streamStopReq = true;
+  } else if (screen != SCR_HOME) {
+    if (a.clicks == 1) menuKey(KEY_BACK);
+    if (b.clicks == 1) menuKey(KEY_NEXT);
+    else if (b.clicks >= 2) menuKey(KEY_OPEN);
+  } else {
+    if (a.clicks == 1) menuToggle();
+    else if (a.clicks >= 2) {
+      G.mute = !G.mute;
+      wakeUp();
+      showPopup(G.mute ? "SILENT MODE ON" : "SOUND ON");
+    }
+    if (b.clicks == 1) {
+      G.keyLock = !G.keyLock;
+      wakeUp();
+      showPopup(G.keyLock ? "KEYS LOCKED" : "KEYS UNLOCKED");
+    }
+  }
+
+  if (b.longStart && !G.bleOta) ESP.restart();
+}
+
+static void handleTouch() {
+  if (!touchReady) {
+    if (millis() < TOUCH_IGNORE_BOOT_MS) return;
+    touchLeft.begin();
+    touchRight.begin();
+    touchTop.begin();
+    touchReady = true;
+  }
+  InputEvent l = touchLeft.poll();
+  InputEvent r = touchRight.poll();
+  InputEvent t = touchTop.poll();
+  if (G.keyLock || G.bleOta) return;
+
+  if (l.pressed || r.pressed || t.pressed) {
+    if (G.screenOff) {   // first touch only wakes the screen
+      screenSet(true);
+      touchLeft.cancel();
+      touchRight.cancel();
+      touchTop.cancel();
+      return;
+    }
+    wakeUp();
+    fxNotify(30);
+    if (G.alarmRinging) {
+      alarmDismiss();
+      touchLeft.cancel();
+      touchRight.cancel();
+      touchTop.cancel();
+      return;
+    }
+  }
+
+  if (G.streaming) {   // the phone owns the screen, left touch = back = stop
+    if (l.clicks) menuKey(KEY_BACK);
+    return;
+  }
+  if (screen != SCR_HOME) {   // soft keys
+    if (l.clicks) menuKey(KEY_BACK);
+    if (r.clicks) menuKey(KEY_OPEN);
+    if (t.clicks) menuKey(KEY_NEXT);
+    if (t.longStart) menuKey(KEY_NEXT_LONG);
+    return;
+  }
+
+  // Top sensor
+  if (t.longStart) setMood(MOOD_HAPPY, 3000);
+  if (t.clicks >= 3) {
+    setMood(MOOD_DIZZY, 3500);
+    showPopup("OUCH! MAT MARO!", 3500);
+  } else if (t.clicks >= 1) {
+    setMood(MOOD_SURPRISED, 1500);
+  }
+
+  // Left sensor
+  if (l.clicks == 1) setMood(MOOD_LOOK_LEFT, 1500);
+  else if (l.clicks >= 2) setMood(MOOD_WINK, 2000);
+  if (l.longStart) {
+    setMood(MOOD_ANGRY, 2500);
+    showPopup("HAATH HATAO!", 2500);
+  }
+
+  // Right sensor
+  if (r.clicks == 1) setMood(MOOD_LOOK_RIGHT, 1500);
+  else if (r.clicks >= 2) setMood(MOOD_WHISTLE, 2500);
+  if (r.longStart) setMood(MOOD_TICKLE, 2000);
+  if (r.xlongStart) {
+    setMood(MOOD_ANGRY, 2500);
+    showPopup("DOOR RAHO!", 2500);
+  }
+
+  // Keep the pose while the finger stays on the sensor
+  if (touchTop.isDown() && G.mood == MOOD_HAPPY) G.moodUntil = millis() + 1500;
+  if (touchLeft.isDown() && G.mood == MOOD_ANGRY) G.moodUntil = millis() + 1000;
+  if (touchRight.isDown() && (G.mood == MOOD_TICKLE || G.mood == MOOD_ANGRY)) G.moodUntil = millis() + 1000;
+}
+
+static void updateMood() {
+  uint32_t now = millis();
+  if (G.mood != MOOD_IDLE && G.mood != MOOD_SLEEP && (int32_t)(now - G.moodUntil) >= 0) {
+    G.mood = MOOD_IDLE;
+  }
+  if (G.mood == MOOD_IDLE && screen == SCR_HOME && !G.timerRunning && now - G.lastActivity >= SLEEP_AFTER_MS) {
+    G.mood = MOOD_SLEEP;
+  }
+}
+
+static void render() {
+  static uint32_t lastFrame = 0;
+  if (!displayOk || G.screenOff || millis() - lastFrame < 50) return;
+  lastFrame = millis();
+  if (G.bleOta) {   // firmware transfer progress
+    int pct = otaTotal ? (int)((uint64_t)otaWritten * 100 / otaTotal) : 0;
+    display.clearDisplay();
+    display.setTextColor(SSD1306_WHITE);
+    centerText(display, "UPDATING...", 8, 1);
+    display.drawRect(4, 24, 120, 14, SSD1306_WHITE);
+    display.fillRect(6, 26, 116 * pct / 100, 10, SSD1306_WHITE);
+    char pb[8];
+    snprintf(pb, sizeof(pb), "%d%%", pct);
+    centerText(display, pb, 44, 2);
+    display.display();
+    return;
+  }
+  if (G.streaming && streamHasFrame && !G.alarmRinging) {   // live frames from the phone
+    if (streamTakeFrame(display.getBuffer())) display.display();
+    return;
+  }
+  display.clearDisplay();
+  display.setTextColor(SSD1306_WHITE);
+  if (G.alarmRinging) drawAlarmAlert(display);
+  else drawScreen(display);
+  display.display();
+}
+
+void setup() {
+  setCpuFrequencyMhz(80);
+  Serial.begin(115200);
+
+  esp_task_wdt_init(WDT_TIMEOUT_S, true);
+  esp_task_wdt_add(NULL);
+
+  btn1.begin();
+  btn2.begin();
+  fxBegin();
+  analogSetPinAttenuation(PIN_BAT_ADC, ADC_11db);
+  readBattery(true);
+
+  Wire.begin(PIN_SDA, PIN_SCL);
+  Wire.setClock(400000);
+  displayOk = display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR);
+  if (displayOk) {
+    display.setTextWrap(false);
+    display.clearDisplay();
+    display.setTextColor(SSD1306_WHITE);
+    centerText(display, "ECHO OS", 24, 2);
+    display.display();
+  } else {
+    Serial.println("SSD1306 init failed");
+  }
+
+  if (!LittleFS.begin(true)) Serial.println("LittleFS mount failed");
+
+  networkBegin(&display);
+  randomSeed(esp_random());
+  G.lastActivity = millis();
+  esp_task_wdt_reset();
+}
+
+void loop() {
+  esp_task_wdt_reset();
+
+  static uint32_t lastBattery = 0;
+  if (millis() - lastBattery >= 2000) {
+    lastBattery = millis();
+    readBattery(false);
+  }
+
+  handleButtons();
+  handleTouch();
+  serviceClocks();
+  if (G.alarmRinging && G.screenOff) screenSet(true);   // an alarm must be visible
+  updateMood();
+  networkLoop();
+  fxUpdate();
+  render();
+  delay(5);
+}

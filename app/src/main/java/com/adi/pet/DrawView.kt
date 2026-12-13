@@ -29,13 +29,13 @@ class DrawView(ctx: Context) : View(ctx) {
         val cell = width / Proto.W.toFloat()
         paint.color = Color.BLACK
         c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
-        paint.color = Color.WHITE
+        paint.color = Color.parseColor("#E8FBFF")
         for (y in 0 until Proto.H) {
             for (x in 0 until Proto.W) {
                 if (px[y * Proto.W + x]) c.drawRect(x * cell, y * cell, (x + 1) * cell, (y + 1) * cell, paint)
             }
         }
-        paint.color = Color.parseColor("#3A3F58")
+        paint.color = Color.parseColor("#6622D3EE")
         paint.style = Paint.Style.STROKE
         c.drawRect(0f, 0f, width.toFloat() - 1f, height.toFloat() - 1f, paint)
         paint.style = Paint.Style.FILL

@@ -1,0 +1,219 @@
+#pragma once
+#include <Arduino.h>
+#include <time.h>
+
+// ---------- Modular flags ----------
+#define ENABLE_SOUND     0   // Phase-2 PWM buzzer on GPIO 10
+#define ENABLE_VIBRATION 0   // Phase-2 vibration motor on GPIO 20
+#define ENABLE_MIC       0   // Phase-2 I2S INMP441
+#define BATTERY_MONITOR  0   // set 1 once the GPIO 2 divider is wired (0 reports 100%)
+
+#if ENABLE_MIC
+#error "Mic not implemented: GPIO 2 is already BAT_ADC. Reassign pins before enabling."
+#endif
+
+// ---------- Pins ----------
+#define PIN_SDA         6
+#define PIN_SCL         7
+#define PIN_TOUCH_LEFT  3
+#define PIN_TOUCH_RIGHT 4
+#define PIN_TOUCH_TOP   5
+#define PIN_BTN_1       0
+#define PIN_BTN_2       1
+#define PIN_BAT_ADC     2
+#define PIN_BUZZER      10
+#define PIN_VIBRATION   20
+#define PIN_MIC_SD      21
+
+// ---------- Display ----------
+#define SCREEN_W  128
+#define SCREEN_H  64
+#define OLED_ADDR 0x3C
+
+// ---------- Battery (R_top = R_bottom, e.g. 100k/100k) ----------
+#define BAT_DIVIDER_RATIO 2.0f
+#define BAT_MIN_OTA_PCT   20
+
+// ---------- Timing (ms) ----------
+#define TOUCH_IGNORE_BOOT_MS 1200UL
+#define WDT_TIMEOUT_S        5
+#define DEBOUNCE_MS          30UL
+#define MULTICLICK_MS        350UL
+#define TOUCH_LONG_MS        800UL
+#define TOUCH_XLONG_MS       2500UL
+#define BTN1_LONG_MS         1500UL
+#define BTN2_LONG_MS         2500UL
+#define YAWN_AFTER_MS        30000UL
+#define SLEEP_AFTER_MS       40000UL
+#define WIFI_IDLE_OFF_MS     600000UL
+
+// ---------- Network ----------
+#define BLE_NAME          "ECHO-BOT"
+#define BLE_SERVICE_UUID  "4fafc201-1fb5-459e-8fcc-c5c9c331914b"
+#define BLE_CHAR_UUID     "beb5483e-36e1-4688-b7f5-ea07361b26a8"
+#define ECHO_PIN_CODE     "849273"
+#define AP_SSID           "ECHO-BOT"
+#define AP_PASS           "Echo#8492"
+#define OTA_KEY           "ECHO_OTA_2026"
+
+// ---------- App link (BLE protocol, see docs/BLE_API_SPEC.md) ----------
+#define APP_SVC_UUID      "a1d1c0de-0001-4e7b-9a30-5d3b0c9e1a00"
+#define APP_CMD_UUID      "a1d1c0de-0002-4e7b-9a30-5d3b0c9e1a00"   // write + notify
+#define APP_STAT_UUID     "a1d1c0de-0003-4e7b-9a30-5d3b0c9e1a00"   // read + notify
+#define APP_STOR_UUID     "a1d1c0de-0004-4e7b-9a30-5d3b0c9e1a00"   // read (long)
+#define APP_STRM_UUID     "a1d1c0de-0005-4e7b-9a30-5d3b0c9e1a00"   // write no response
+#define APP_OCTL_UUID     "a1d1c0de-0006-4e7b-9a30-5d3b0c9e1a00"   // write + notify
+#define APP_ODAT_UUID     "a1d1c0de-0007-4e7b-9a30-5d3b0c9e1a00"   // write no response
+#define FW_VERSION        "1.0.0"
+#define BLE_PASSKEY       849273UL          // pairing passkey, same as ECHO_PIN_CODE
+#define APP_SECRET        ECHO_PIN_CODE     // app level AUTH:<secret>
+#define BAT_MIN_WIFI_PCT  10
+#define STREAM_TIMEOUT_MS 2000UL
+// Identity tag: the OTA receivers reject any .bin that does not contain it.
+static const char FW_ID_TAG[] __attribute__((used)) = "ECHO-OS-FW";
+
+// Incremental search for FW_ID_TAG in a byte stream (works across chunk borders)
+struct TagScan {
+  uint8_t pos = 0;
+  bool found = false;
+};
+static inline void tagFeed(TagScan& t, const uint8_t* d, size_t n) {
+  const size_t L = sizeof(FW_ID_TAG) - 1;
+  for (size_t i = 0; i < n && !t.found; i++) {
+    uint8_t c = d[i];
+    if (c == (uint8_t)FW_ID_TAG[t.pos]) {
+      if (++t.pos == L) t.found = true;
+    } else {
+      t.pos = (c == (uint8_t)FW_ID_TAG[0]) ? 1 : 0;
+    }
+  }
+}
+
+// ---------- Shared state ----------
+enum Mood : uint8_t {
+  MOOD_IDLE, MOOD_HAPPY, MOOD_SURPRISED, MOOD_DIZZY, MOOD_ANGRY, MOOD_LOOK_LEFT,
+  MOOD_LOOK_RIGHT, MOOD_WINK, MOOD_WHISTLE, MOOD_TICKLE, MOOD_SLEEP, MOOD_DJ, MOOD_BROW,
+  MOOD_COUNT
+};
+
+static const char* const MOOD_NAMES[MOOD_COUNT] = {
+  "IDLE", "HAPPY", "SURPRISED", "DIZZY", "ANGRY", "LOOK_LEFT",
+  "LOOK_RIGHT", "WINK", "WHISTLE", "TICKLE", "SLEEP", "DJ", "BROW"
+};
+
+enum WifiRequest : uint8_t { WIFI_REQ_NONE, WIFI_REQ_ON, WIFI_REQ_OFF };
+
+struct EchoState {
+  // Face
+  Mood mood = MOOD_IDLE;
+  uint32_t moodUntil = 0;
+  uint32_t lastActivity = 0;
+  char popup[64] = "";
+  uint32_t popupUntil = 0;
+  // Flags
+  bool mute = false;
+  bool keyLock = false;
+  // Study timer
+  uint32_t timerPresetMs = 25UL * 60000UL;
+  uint32_t timerLeftMs = 25UL * 60000UL;
+  uint32_t timerTick = 0;
+  bool timerRunning = false;
+  // Stopwatch
+  uint32_t swAccumMs = 0;
+  uint32_t swStart = 0;
+  bool swRunning = false;
+  // Alarm (countdown)
+  bool alarmSet = false;
+  bool alarmRinging = false;
+  uint32_t alarmStart = 0;
+  uint32_t alarmDurationMs = 0;
+  // Battery
+  float voltage = 0.0f;
+  int batteryPct = 100;
+  // Radio
+  bool wifiOn = false;
+  volatile WifiRequest wifiReq = WIFI_REQ_NONE;
+  // App link
+  volatile bool streaming = false;      // live frame stream owns the display
+  volatile bool streamStopReq = false;  // set by the on-device Back key
+  volatile bool bleOta = false;         // BLE firmware transfer running
+  bool screenOff = false;               // SLEEP:1 from the app
+  bool clockSet = false;
+  uint32_t clockEpoch = 0;              // unix seconds at clockMs
+  uint32_t clockMs = 0;
+  int16_t clockTz = 0;                  // minutes east of UTC
+};
+
+static EchoState G;
+
+// HH:MM or HH:MM:SS from the phone-synced clock; "--:--" until TIME: arrives
+static inline void formatClock(char* out, size_t cap, bool seconds) {
+  if (!G.clockSet) {
+    snprintf(out, cap, seconds ? "--:--:--" : "--:--");
+    return;
+  }
+  time_t t = (time_t)(G.clockEpoch + (millis() - G.clockMs) / 1000UL) + (time_t)G.clockTz * 60;
+  struct tm tmv;
+  gmtime_r(&t, &tmv);
+  if (seconds) snprintf(out, cap, "%02d:%02d:%02d", tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+  else snprintf(out, cap, "%02d:%02d", tmv.tm_hour, tmv.tm_min);
+}
+
+static inline void setMood(Mood m, uint32_t durationMs) {
+  G.mood = m;
+  G.moodUntil = millis() + durationMs;
+}
+
+static inline void showPopup(const char* text, uint32_t durationMs = 2000) {
+  strncpy(G.popup, text, sizeof(G.popup) - 1);
+  G.popup[sizeof(G.popup) - 1] = '\0';
+  G.popupUntil = millis() + durationMs;
+}
+
+static inline void wakeUp() {
+  G.lastActivity = millis();
+  if (G.mood == MOOD_SLEEP) G.mood = MOOD_IDLE;
+}
+
+// ---------- Phase-2 feedback hooks (no-ops while disabled) ----------
+static uint32_t fxSoundUntil = 0;
+static uint32_t fxVibeUntil = 0;
+
+static inline void fxBegin() {
+#if ENABLE_SOUND
+  ledcSetup(0, 2000, 10);
+  ledcAttachPin(PIN_BUZZER, 0);
+#endif
+#if ENABLE_VIBRATION
+  pinMode(PIN_VIBRATION, OUTPUT);
+  digitalWrite(PIN_VIBRATION, LOW);
+#endif
+}
+
+static inline void fxNotify(uint32_t ms = 80) {
+  if (G.mute) return;
+#if ENABLE_SOUND
+  ledcWriteTone(0, 2000);
+  fxSoundUntil = millis() + ms;
+#endif
+#if ENABLE_VIBRATION
+  digitalWrite(PIN_VIBRATION, HIGH);
+  fxVibeUntil = millis() + ms;
+#endif
+  (void)ms;
+}
+
+static inline void fxUpdate() {
+#if ENABLE_SOUND
+  if (fxSoundUntil && (int32_t)(millis() - fxSoundUntil) >= 0) {
+    ledcWriteTone(0, 0);
+    fxSoundUntil = 0;
+  }
+#endif
+#if ENABLE_VIBRATION
+  if (fxVibeUntil && (int32_t)(millis() - fxVibeUntil) >= 0) {
+    digitalWrite(PIN_VIBRATION, LOW);
+    fxVibeUntil = 0;
+  }
+#endif
+}

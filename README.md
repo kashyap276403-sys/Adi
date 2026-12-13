@@ -1,30 +1,46 @@
-# ADI Pet
+# ECHO OS Pet
 
-Android app and ESP32 firmware for the **2-in-1 Desk Pet + Keyring** gadget.
+Android app and ESP32-C3 firmware for the **ECHO-BOT** desk pet (OLED robot face, three touch sensors, two buttons).
 
 | Folder | What |
 |---|---|
-| `app/` | Android app (Kotlin, no UI library, minSdk 29). Controls the pet over BLE |
-| `firmware/AdiDeskPet/` | ESP32 Arduino sketch, open `AdiDeskPet.ino` |
-| `firmware/BLE_API_SPEC.md` | UUIDs, commands, JSON, stream and OTA protocol |
+| `app/` | Android app (Kotlin, no UI library, minSdk 29). AMOLED pitch-black UI with glass cards, controls the pet over BLE |
+| `esp32-firmware/` | PlatformIO project for the ESP32-C3 (NimBLE, Adafruit SSD1306, LittleFS) |
+| `docs/BLE_API_SPEC.md` | UUIDs, commands, JSON, stream and OTA protocol |
 
-## App features
+## Hardware lock
 
-- **Connect**: scan, pair (6-digit passkey), app-secret handshake, reconnect, forget pairing, log.
-- **Control**: status, mood, PET/KEY/MENU mode, badge text, screen off/wake, clock sync.
+OLED SDA 6 / SCL 7, touch Top 5 / Left 3 / Right 4, buttons 0 and 1, `BATTERY_MONITOR 0`, passkey and app secret `849273`, Wi-Fi backup hotspot `ECHO-BOT` / `Echo#8492`.
+
+## Pet features
+
+- Bold pixel-art robot faces: idle with blinking and gaze, happy, surprised, dizzy, angry (sloped brows), look left/right, wink, whistle, tickle, sleep, **DJ sunglasses**, **floating brows**. Focus glasses while the study timer runs.
+- Touch gestures on the face screen (tap, double tap, hold, triple tap) and a Nokia-style menu: Study Timer, Stopwatch, Study Alarm, Mini-Tools (coin, dice, breathing), Battery & Sys. The menu works with the three touch soft keys or with the two buttons (Button 1 = back, Button 2 = next, Button 2 twice = open). Full table in `docs/BLE_API_SPEC.md` section 10.
+- Clock synced from the phone, popup messages from the app, live 128x64 drawing stream, BLE firmware update, Wi-Fi backup update.
+
+## App tabs
+
+- **Connect**: scan, passkey pairing, app-secret handshake, reconnect, forget pairing, log.
+- **Control**: status, 13 moods, Home/Menu, message popup, study timer, alarm, mute and key lock, display off/on, time sync.
 - **Stream**: draw or stamp text on a 128x64 pad and see it live on the pet's OLED.
 - **Storage**: flash and slot info, LittleFS files with delete, erase the old OTA slot.
-- **Update**: firmware update over BLE (progress, CRC, resend on gaps) and on-demand Wi-Fi for the Wi-Fi update page.
+- **Update**: BLE firmware upload (progress, CRC, resend on gaps) and Wi-Fi backup on/off.
 
 ## Build
 
-GitHub Actions builds the debug APK on every push (`.github/workflows/build.yml`), the APK is attached to the `test-build` release.
-Locally with Android SDK 34 and Gradle 8.9: `gradle assembleDebug`, tests: `gradle testDebugUnitTest`.
+GitHub Actions builds both parts on every push:
+
+- `.github/workflows/build.yml`: debug APK, published as `Adi-Pet-test.apk` in the `test-build` release.
+- `.github/workflows/build_firmware.yml`: `echo_firmware.bin` (OTA) and `echo_factory.bin` (first USB flash), published in the `firmware-build` release.
+
+Locally: `gradle assembleDebug` (Android SDK 34, Gradle 8.9), `pio run -d esp32-firmware`.
 
 ## First run
 
-1. Flash the firmware (see the header of `AdiDeskPet.ino`), set the same `APP_SECRET` in the app's Connect tab.
-2. Install the APK, allow Bluetooth permission, tap **Scan**, tap the pet, type the passkey (default `123456`, change it in the firmware).
-3. The top bar turns blue and says "connected" when the handshake worked.
+1. Flash `echo_factory.bin` once over USB (`esptool.py --chip esp32c3 write_flash 0x0 echo_factory.bin`). Later updates go through the app's Update tab with `echo_firmware.bin`.
+2. Install the APK, allow Bluetooth, tap **Scan**, tap `ECHO-BOT`, type the passkey `849273` in the system dialog.
+3. The line under the title turns cyan and says "authed" when the handshake worked. Then use **Sync time from phone** once.
 
-Not yet tested on real hardware.
+## Status
+
+Not built or run on real hardware. The firmware was syntax-checked on a PC against stub headers and the NimBLE 1.4.3 signatures were verified against the real headers, but neither PlatformIO nor Gradle ran in the environment that wrote this. Expect small fixes after the first CI run and the first flash.
