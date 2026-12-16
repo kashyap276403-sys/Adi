@@ -260,7 +260,7 @@ static OtaCtl otaCtl[4];
 static volatile uint8_t ocHead = 0, ocTail = 0;
 
 static inline bool otaActive() { return otaState != OTA_IDLE; }
-static inline bool battOkOta() { return G.batteryPct >= BAT_MIN_OTA_PCT; }
+static inline bool battOkOta() { return G.batteryPct < 0 || G.batteryPct >= BAT_MIN_OTA_PCT; }
 
 static bool otaPush(const uint8_t* d, size_t n) {
   if (n == 0 || n > OTA_MAX_PKT) return false;
@@ -997,7 +997,20 @@ static void protoLoop() {
   }
 
   CmdSlot c;
-  while (cmdPop(c)) execCommand(c.s);
+  while (cmdPop(c)) {
+    // any real command counts as activity (polling and handshake do not, or the app would keep the pet awake)
+    if (strncmp(c.s, "GET_", 4) != 0 && strncmp(c.s, "HELLO", 5) != 0 && strncmp(c.s, "AUTH", 4) != 0 &&
+        strncmp(c.s, "TIME", 4) != 0)
+      G.lastActivity = now;
+    execCommand(c.s);
+  }
+
+  if (G.timerDoneMin) {   // study session finished: tell the phone so it can vibrate and notify
+    char b[32];
+    snprintf(b, sizeof(b), "EVT:TIMER_DONE:%u", (unsigned)G.timerDoneMin);
+    G.timerDoneMin = 0;
+    if (authed) sendResp(b);
+  }
 
   streamPump(now);
   otaPump(now);

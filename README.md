@@ -16,6 +16,7 @@ OLED SDA 6 / SCL 7, touch Top 5 / Left 3 / Right 4, buttons 0 and 1, `BATTERY_MO
 
 - Bold pixel-art robot faces: idle with blinking and gaze, happy, surprised, dizzy, angry (sloped brows), look left/right, wink, whistle, tickle, sleep, **DJ sunglasses**, **floating brows**. Focus glasses while the study timer runs.
 - Touch gestures on the face screen (tap, double tap, hold, triple tap) and a Nokia-style menu: Study Timer, Stopwatch, Study Alarm, Mini-Tools (coin, dice, breathing), Battery & Sys. The menu works with the three touch soft keys or with the two buttons (Button 1 = back, Button 2 = next, Button 2 twice = open). Full table in `docs/BLE_API_SPEC.md` section 10.
+- **1.1.0:** the clock is set automatically on connect, real battery percent (GPIO 2) with a sleepy low-battery face under 15 %, auto-sleep after 2 minutes with a dimmed screen and instant wake on touch or button, and a confetti animation plus phone vibration and notification when a study session ends.
 - Clock synced from the phone, popup messages from the app, live 128x64 drawing stream, BLE firmware update, Wi-Fi backup update.
 
 ## App tabs
@@ -26,6 +27,8 @@ OLED SDA 6 / SCL 7, touch Top 5 / Left 3 / Right 4, buttons 0 and 1, `BATTERY_MO
   - **Live typing** toggle: every letter typed in the text box appears on the pet at once (wrapped and auto-sized).
   - **Play ZIP / animation.h**: pick a `.zip` (e.g. `KOLAVERI.zip`) or a `.h` with 1024-byte frames (128x64, row-major, MSB first). Play/Pause, FPS 10-25, frame scrubber, loop. Toggles for page-layout frames and invert if a file looks wrong. Hex (`0x..`) and binary (`0b..`) values are read, decimal tables are not.
   - **Play video (MP4)**: pick a video from the gallery, it is shrunk to fit 128x64, converted to 1 bit (Bayer dither or threshold) and streamed. Up to 3000 frames (200 s at 15 fps) are converted first, then it plays with the same controls. The phone screen stays on while converting and streaming.
+  - **Pixel pad tools**: Clear, Invert, pen/eraser, **Preview** (shows the pad as the OLED will), **Send to Pet**, and a 64x32 "big cell" grid for easier finger drawing.
+  - **Now playing**: shows the song from Echo Music, YouTube Music or any media app on the pet with DJ sunglasses, a scrolling title and artist, and animated bars (animated, not a real spectrum). Needs "Notification access" switched on once in Android settings. Keep the app open while it runs.
   Nothing is flashed, all of it goes over the live BLE stream. Real frame rate depends on the BLE link, a busy link drops frames instead of slowing the clip.
 - **Storage**: flash and slot info, LittleFS files with delete, erase the old OTA slot.
 - **Update**: BLE firmware upload (progress, CRC, resend on gaps) and Wi-Fi backup on/off.

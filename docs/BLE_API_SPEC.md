@@ -45,7 +45,7 @@ Replies arrive as CMD notifications: `OK:<NAME>[:info]` or `ERR:<CODE>:<NAME>`. 
 
 | Command | Effect | Reply / notes |
 |---|---|---|
-| `HELLO` | identify | `OK:HELLO:ECHO-OS-FW:1.0.0:1:<authed 0/1>` (tag, fw, proto, authed). Works before AUTH |
+| `HELLO` | identify | `OK:HELLO:ECHO-OS-FW:1.1.0:1:<authed 0/1>` (tag, fw, proto, authed). Works before AUTH |
 | `AUTH:<secret>` | unlock session | `OK:AUTH`, `ERR:DENIED:AUTH`, `ERR:LOCKED:AUTH` |
 | `MOOD:<state>` | show a face for 5 s | `IDLE HAPPY SURPRISED DIZZY ANGRY LOOK_LEFT LOOK_RIGHT WINK WHISTLE TICKLE SLEEP DJ BROW` (`NEUTRAL` = `IDLE`). `ERR:BUSY_STREAM` while streaming |
 | `MODE:<HOME\|MENU>` | go to the face screen or the Nokia menu | `PET` is accepted as `HOME` |
@@ -65,17 +65,17 @@ Replies arrive as CMD notifications: `OK:<NAME>[:info]` or `ERR:<CODE>:<NAME>`. 
 
 Error codes: `AUTH`, `DENIED`, `LOCKED`, `BAD_ARG`, `UNKNOWN`, `BUSY_STREAM`, `BUSY_OTA`, `BATT_LOW`, `NOT_CONFIRMED`, `NO_IMAGE`, `NO_FS`, `NOT_FOUND`, `FAIL`.
 
-Async events on CMD: `EVT:STREAM_STOP:<TIMEOUT|DEVICE|APP|DISCONNECT>`, `EVT:WIFI_ON:<ip>`, `EVT:WIFI_OFF:DEVICE`, `EVT:CLEAN_DONE`, `EVT:CLEAN_FAIL`.
+Async events on CMD: `EVT:TIMER_DONE:<minutes>` (new in 1.1.0, study timer finished), `EVT:STREAM_STOP:<TIMEOUT|DEVICE|APP|DISCONNECT>`, `EVT:WIFI_ON:<ip>`, `EVT:WIFI_OFF:DEVICE`, `EVT:CLEAN_DONE`, `EVT:CLEAN_FAIL`.
 
 Guards: Wi-Fi toggles, `DELETE_FILE`, `CLEAN_OLD_OTA` and OTA start are refused while streaming. Wi-Fi ON is refused below 10 % battery, OTA and slot cleaning below 20 % (`BAT_MIN_OTA_PCT`). With `BATTERY_MONITOR 0` the percentage is fixed at 100, so these guards cannot trip.
 
 ## 5. STATUS JSON (read / notify, about 190 bytes)
 
 ```json
-{"v":"1.0.0","mode":"HOME","mood":"IDLE","scr":1,"bat":100,"mv":0,"wifi":"OFF","ip":"",
+{"v":"1.1.0","mode":"HOME","mood":"IDLE","scr":1,"bat":100,"mv":0,"wifi":"OFF","ip":"",
  "strm":0,"ota":"idle","heap":187432,"up":123,"mute":0,"lock":0,"tmr":1500,"run":0,"clk":"12:34","auth":1}
 ```
-`mode`: HOME MENU TIMER STOPWATCH ALARM TOOLS COIN DICE BREATH SYS OTA STREAM (the screen). `scr`: 1 display on. `bat`: percent (always 100 with `BATTERY_MONITOR 0`). `mv`: millivolts or 0. `wifi`: OFF or AP. `ota`: idle/rx/wifi/clean. `tmr`: study timer seconds left, `run` 1 if counting. `clk`: `HH:MM` or `--:--` until `TIME:`. `up`: seconds. Request MTU 247 first, otherwise notifications are truncated.
+`mode`: HOME MENU TIMER STOPWATCH ALARM TOOLS COIN DICE BREATH SYS OTA STREAM (the screen). `scr`: 1 display on. `bat`: percent from the 8 s moving average of GPIO 2 (3.20 V = 0 %, 4.20 V = 100 %), or **-1 = unknown** (no battery wired, or `BATTERY_MONITOR 0`). Old apps show -1 as "-1%", the 1.1.0 app shows "n/a". `mv`: averaged battery millivolts, 0 if unknown. `wifi`: OFF or AP. `ota`: idle/rx/wifi/clean. `tmr`: study timer seconds left, `run` 1 if counting. `clk`: `HH:MM` or `--:--` until `TIME:`. `up`: seconds. Request MTU 247 first, otherwise notifications are truncated.
 
 ## 6. STORAGE JSON (long read)
 
@@ -220,3 +220,20 @@ Menu: Study Timer (15/25/45/60), Stopwatch, Study Alarm (countdown), Mini-Tools 
 - App rollback (`esp_ota_mark_app_valid_cancel_rollback`) only protects against a bad image if the Arduino core was built with app rollback enabled, which the stock core is not. Without it the slot is simply treated as confirmed after 15 s.
 - Battery percentage is a voltage estimate and only exists with `BATTERY_MONITOR 1`. Charging state is not detected.
 - The passkey, app secret and Wi-Fi password are fixed in the source and shared by every unit built from it.
+
+## 13. What changed in 1.1.0 (nothing removed, nothing renamed)
+
+Every 1.0.0 command, characteristic, JSON key and OTA opcode is unchanged. A 1.0.0 app works with 1.1.0 firmware and the other way round.
+
+| Area | Change |
+|---|---|
+| New event | `EVT:TIMER_DONE:<minutes>` on CMD when a study timer (15/25/45/60) ends, only sent while a client is authenticated. The pet also plays a confetti animation for 7 s and wakes the screen. |
+| `TIME:<unix>[:<tzMin>]` | unchanged. The 1.1.0 app now sends it automatically right after `OK:AUTH`, so `clk` turns from `--:--` to `HH:MM` at once. |
+| Battery | `bat` and `mv` are real now (see section 5). Below 15 % (back above 18 %) the pet shows sleepy drooping eyes, a blinking battery icon and a popup every minute. With no battery wired `bat` is -1 and no battery guard blocks anything. The existing guards (Wi-Fi under 10 %, OTA under 20 %) now see the real value. |
+| Auto-sleep | 2 minutes (was 40 s) without touch, button or a BLE command: slow breathing Zzz eyes and OLED contrast dimmed. Any touch or button wakes it with a surprised blink and restores the contrast. `GET_*`, `HELLO`, `AUTH`, `TIME` do not count as activity, so status polling does not keep the pet awake. A running timer, an alarm or a stream prevents sleep. |
+| Now Playing | no new command. The app draws the song screen itself and sends it through the normal `STREAM_*` frames, after `MOOD:DJ`. |
+| Pixel pad | no new command, it is the `STREAM_*` path (section 7). |
+
+Command table (old and new together): `HELLO`, `AUTH:<secret>`, `MOOD:<name>`, `MODE:<HOME|PET|MENU>`, `TEXT:<msg>`, `SLEEP:<0|1>`, `TIME:<unix>[:<tz>]`, `TIMER:START[:min]|PAUSE|RESET`, `ALARM:<min>`, `MUTE:<0|1>`, `KEYLOCK:<0|1>`, `GET_STATUS`, `WIFI:ON|OFF`, `GET_STORAGE`, `CLEAN_OLD_OTA`, `DELETE_FILE:<path>`, `STREAM_START`, `STREAM_STOP`. Events: `EVT:TIMER_DONE`, `EVT:STREAM_STOP`, `EVT:WIFI_ON`, `EVT:WIFI_OFF`, `EVT:CLEAN_DONE`, `EVT:CLEAN_FAIL`.
+
+Hardware note: the battery divider sits on GPIO 2, which is an ESP32-C3 strapping pin. With 100k/100k it normally boots fine. If the board ever fails to boot with the battery connected, add a 100 nF capacitor from GPIO 2 to GND or move the divider to another ADC pin (GPIO 0 to 4 are ADC1, but 0, 1, 3, 4, 5 are already used).

@@ -17,6 +17,9 @@ import kotlin.math.abs
 class DrawView(ctx: Context) : View(ctx) {
     val px = BooleanArray(Proto.W * Proto.H)
     var erase = false
+    /** true = 64x32 grid, every touched cell is a 2x2 block (easier with a finger) */
+    var coarse = false
+        set(v) { field = v; invalidate() }
     var onChange: (() -> Unit)? = null
     var onUserDraw: (() -> Unit)? = null
 
@@ -38,6 +41,11 @@ class DrawView(ctx: Context) : View(ctx) {
             for (x in 0 until Proto.W) {
                 if (px[y * Proto.W + x]) c.drawRect(x * cell, y * cell, (x + 1) * cell, (y + 1) * cell, paint)
             }
+        }
+        if (coarse) {
+            paint.color = Color.parseColor("#1AFFFFFF")
+            for (i in 1 until Proto.W / 2) c.drawRect(i * 2 * cell - 0.5f, 0f, i * 2 * cell + 0.5f, height.toFloat(), paint)
+            for (i in 1 until Proto.H / 2) c.drawRect(0f, i * 2 * cell - 0.5f, width.toFloat(), i * 2 * cell + 0.5f, paint)
         }
         paint.color = Color.parseColor("#6622D3EE")
         paint.style = Paint.Style.STROKE
@@ -68,9 +76,11 @@ class DrawView(ctx: Context) : View(ctx) {
     }
 
     private fun dot(x: Int, y: Int) {
+        val bx = if (coarse) x - (x % 2) else x
+        val by = if (coarse) y - (y % 2) else y
         for (dy in 0..1) for (dx in 0..1) {
-            val xx = x + dx
-            val yy = y + dy
+            val xx = bx + dx
+            val yy = by + dy
             if (xx in 0 until Proto.W && yy in 0 until Proto.H) px[yy * Proto.W + xx] = !erase
         }
     }
@@ -90,6 +100,14 @@ class DrawView(ctx: Context) : View(ctx) {
             if (e2 >= dy) { err += dy; x += sx }
             if (e2 <= dx) { err += dx; y += sy }
         }
+    }
+
+    /** The pad as the OLED shows it: lit pixels on black, 128x64. */
+    fun toBitmap(): Bitmap {
+        val bmp = Bitmap.createBitmap(Proto.W, Proto.H, Bitmap.Config.ARGB_8888)
+        val on = Color.parseColor("#E8FBFF")
+        for (y in 0 until Proto.H) for (x in 0 until Proto.W) bmp.setPixel(x, y, if (px[y * Proto.W + x]) on else Color.BLACK)
+        return bmp
     }
 
     fun clear() {

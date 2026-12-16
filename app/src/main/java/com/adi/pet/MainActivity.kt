@@ -8,6 +8,9 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.drawable.BitmapDrawable
+import android.provider.Settings
+import android.widget.ImageView
 import android.net.Uri
 import android.text.Editable
 import android.text.TextWatcher
@@ -91,6 +94,13 @@ class MainActivity : Activity(), BleClient.Listener {
     private var ditherVideo = true
     private var converter: VideoConverter? = null
     private var liveTyping = false
+    private var npOn = false
+    private var pendingNp = false
+    private var lastNp = 0L
+    private val npRenderer = NowPlayingRenderer()
+    private lateinit var npInfo: TextView
+    private lateinit var npBtn: TextView
+    private lateinit var gridBtn: TextView
     private lateinit var animInfo: TextView
     private lateinit var playInfo: TextView
     private lateinit var scrub: SeekBar
@@ -165,10 +175,12 @@ class MainActivity : Activity(), BleClient.Listener {
         setContentView(root)
         showPage(0)
         renderStatus()
+        NowPlaying.onChange = { updateNpUi() }
     }
 
     override fun onResume() {
         super.onResume()
+        updateNpUi()                 // the user may just have allowed notification access
         // open the app and it links by itself: no scan, straight to the last pet
         h.postDelayed({ autoConnect() }, 250)
     }
@@ -184,6 +196,7 @@ class MainActivity : Activity(), BleClient.Listener {
 
     override fun onDestroy() {
         converter?.cancelled = true
+        NowPlaying.onChange = null
         ble.listener = null
         ble.disconnect()
         super.onDestroy()
@@ -302,6 +315,7 @@ class MainActivity : Activity(), BleClient.Listener {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != 1) return   // 2 = notification permission, nothing to do
         if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) startScan()
         else toast("Bluetooth permission is required")
     }
@@ -390,7 +404,10 @@ class MainActivity : Activity(), BleClient.Listener {
         v.addView(label("Start the stream, then draw. The pad is the 128x64 screen. Button 1 or a left touch on the pet stops it.", 12f, DIM))
         draw = DrawView(this)
         draw.onChange = { frameDirty = true }
-        draw.onUserDraw = { if (src != Src.PAD) stopPlayer() }
+        draw.onUserDraw = {
+            if (src != Src.PAD) stopPlayer()
+            if (npOn || pendingNp) stopNp()
+        }
         v.addView(draw, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
         streamBtn = btn("Start stream", ACCENT_BG) { toggleStream() }
         v.addView(streamBtn, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
@@ -401,6 +418,12 @@ class MainActivity : Activity(), BleClient.Listener {
                 draw.erase = !draw.erase
                 toast(if (draw.erase) "Eraser" else "Pen")
             }
+        ))
+        gridBtn = btn("Grid: 128x64 (fine)") { toggleGrid() }
+        v.addView(hbox(
+            btn("Preview") { previewPad() },
+            btn("Send to Pet", ACCENT_BG) { sendPad() },
+            gridBtn
         ))
         streamText = edit("Text to stamp", "HI")
         v.addView(streamText)
@@ -413,6 +436,14 @@ class MainActivity : Activity(), BleClient.Listener {
                 if (liveTyping) liveText(s?.toString() ?: "")
             }
         })
+
+        v.addView(section("Now playing"))
+        v.addView(label("Shows the song from Echo Music, YouTube Music or any media app on the pet: DJ sunglasses, a scrolling title and artist, and moving bars. The bars are animated while music plays, not a real spectrum. Keep this app open.", 12f, DIM))
+        npInfo = label("", 12f, TXT, mono = true)
+        v.addView(card(npInfo), LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) })
+        npBtn = btn("Start now playing", ACCENT_BG) { toggleNp() }
+        v.addView(hbox(npBtn, btn("Notification access") { openListenerSettings() }))
+        updateNpUi()
 
         v.addView(section("Play ZIP / animation.h"))
         v.addView(label("Pick a .zip (for example KOLAVERI.zip) or an animation.h with 1024-byte frames, 128x64, MSB first. Nothing is flashed, frames go live over BLE.", 12f, DIM))
@@ -479,6 +510,91 @@ class MainActivity : Activity(), BleClient.Listener {
 
     private fun padMode() {
         if (src != Src.PAD) stopPlayer()
+        if (npOn || pendingNp) stopNp()
+    }
+
+    // ----- pixel pad: grid, preview, send
+    private fun toggleGrid() {
+        draw.coarse = !draw.coarse
+        gridBtn.text = if (draw.coarse) "Grid: 64x32 (big)" else "Grid: 128x64 (fine)"
+    }
+
+    private fun previewPad() {
+        val iv = ImageView(this)
+        val d = BitmapDrawable(resources, draw.toBitmap())
+        d.setFilterBitmap(false)               // crisp pixels, like the real OLED
+        iv.setImageDrawable(d)
+        iv.scaleType = ImageView.ScaleType.FIT_CENTER
+        iv.adjustViewBounds = true
+        iv.setBackgroundColor(Color.BLACK)
+        iv.setPadding(dp(8), dp(8), dp(8), dp(8))
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Preview (as on the OLED)")
+            .setView(iv)
+            .setPositiveButton("Send to Pet") { _, _ -> sendPad() }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun sendPad() {
+        if (!authed()) return
+        padMode()
+        if (!streaming) ble.command("STREAM_START")   // startStreamLoop() sends the pad right away
+        else {
+            frameDirty = true
+            toast("Sent to the pet")
+        }
+    }
+
+    // ----- now playing
+    private fun updateNpUi() {
+        if (!::npInfo.isInitialized) return
+        npInfo.text = when {
+            !NowPlaying.isEnabled(this) -> "Notification access is off.\nTap \"Notification access\" and allow ECHO OS."
+            NowPlaying.title.isBlank() -> "Nothing playing yet. Start a song."
+            else -> (if (NowPlaying.playing) "playing  " else "paused   ") + NowPlaying.title +
+                (if (NowPlaying.artist.isNotBlank()) "\n" + NowPlaying.artist else "")
+        }
+        npBtn.text = if (npOn || pendingNp) "Stop now playing" else "Start now playing"
+    }
+
+    private fun openListenerSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        } catch (e: Exception) {
+            toast("Open Settings > Notifications > Notification access")
+        }
+    }
+
+    private fun toggleNp() {
+        if (npOn || pendingNp) { stopNp(); return }
+        if (!NowPlaying.isEnabled(this)) {
+            AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("Allow notification access")
+                .setMessage("Android only lets apps read the playing song through this permission. ECHO OS reads song title and artist, nothing else.")
+                .setPositiveButton("Open settings") { _, _ -> openListenerSettings() }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+        if (!authed()) return
+        stopPlayer()
+        ble.command("MOOD:DJ")
+        if (!streaming) {
+            pendingNp = true                 // startStreamLoop() switches it on once the pet confirms
+            ble.command("STREAM_START")
+        } else {
+            npOn = true
+            frameDirty = true
+        }
+        updateNpUi()
+    }
+
+    private fun stopNp() {
+        npOn = false
+        pendingNp = false
+        frameDirty = true
+        updateNpUi()
     }
 
     private fun pickFile(code: Int, mime: String) {
@@ -622,6 +738,7 @@ class MainActivity : Activity(), BleClient.Listener {
     private fun togglePlay() {
         if (frames.isEmpty()) { toast("Load a ZIP, .h or video first"); return }
         if (!authed()) return
+        if (npOn || pendingNp) stopNp()
         src = loadedSrc
         if (!streaming) {
             pendingPlay = true               // startStreamLoop() begins playback once the pet confirms
@@ -680,6 +797,13 @@ class MainActivity : Activity(), BleClient.Listener {
             lastAdv = System.currentTimeMillis()
             updatePlayUi(false)
         }
+        if (pendingNp) {
+            pendingNp = false
+            npOn = true
+            src = Src.PAD
+            playing = false
+        }
+        updateNpUi()
         updateKeepOn()
         h.removeCallbacks(streamTick)
         h.post(streamTick)
@@ -690,6 +814,9 @@ class MainActivity : Activity(), BleClient.Listener {
         playing = false
         pendingPlay = false
         streamBtn.text = "Start stream"
+        npOn = false
+        pendingNp = false
+        updateNpUi()
         h.removeCallbacks(streamTick)
         if (frames.isNotEmpty()) updatePlayUi(false)
         updateKeepOn()
@@ -699,7 +826,11 @@ class MainActivity : Activity(), BleClient.Listener {
         override fun run() {
             if (!streaming) return
             val now = System.currentTimeMillis()
-            val playerOn = src != Src.PAD && frames.isNotEmpty()
+            val playerOn = !npOn && src != Src.PAD && frames.isNotEmpty()
+            if (npOn && now - lastNp >= 66) {     // about 15 frames per second for the ticker and bars
+                lastNp = now
+                frameDirty = true
+            }
             if (playerOn && playing && now - lastAdv >= 1000L / playFps) {
                 lastAdv = now                      // time based: a backed-up link drops frames instead of slowing down
                 frameIdx = (frameIdx + 1) % frames.size
@@ -708,7 +839,7 @@ class MainActivity : Activity(), BleClient.Listener {
             }
             // keep-alive every 500 ms so the pet's 2 s timeout never fires, skip frames if the link is backed up
             if ((frameDirty || now - lastSend > 500) && ble.pending("strm") <= 6) {
-                var frame = if (playerOn) frames[frameIdx] else Proto.packFrame(draw.px)
+                var frame = if (npOn) npRenderer.render(now) else if (playerOn) frames[frameIdx] else Proto.packFrame(draw.px)
                 if (playerOn && invertFrames) frame = Anim.invert(frame)
                 for (p in Proto.streamPackets(frame, streamSeq, firstFrame, ble.mtu)) ble.writeNr(Ble.STREAM, p, "strm")
                 streamSeq = (streamSeq + 1) and 0xFF
@@ -884,6 +1015,17 @@ class MainActivity : Activity(), BleClient.Listener {
     override fun onState(s: BleClient.State, msg: String) {
         barText.text = "● ${s.name.lowercase()}: $msg"
         barText.setTextColor(if (s == BleClient.State.AUTHED) ACCENT else DIM)
+        if (s == BleClient.State.AUTHED) {
+            // the pet shows --:-- until it knows the time: send it right after login, no Wi-Fi needed
+            val now = System.currentTimeMillis()
+            ble.command("TIME:${now / 1000}:${TimeZone.getDefault().getOffset(now) / 60000}")
+            if (Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("askedNotif", false) &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                prefs.edit().putBoolean("askedNotif", true).apply()
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)   // for the "study done" alert
+            }
+        }
         if (s == BleClient.State.IDLE) {
             status = null
             renderStatus()
@@ -910,6 +1052,11 @@ class MainActivity : Activity(), BleClient.Listener {
             text.startsWith("EVT:STREAM_STOP") -> {
                 if (streaming) toast("Stream stopped (${text.substringAfterLast(':')})")
                 stopStreamLoop()
+            }
+            text.startsWith("EVT:TIMER_DONE") -> {
+                val min = text.substringAfterLast(':').toIntOrNull() ?: 0
+                Alerts.timerDone(this, min)
+                toast("Study session done: $min min")
             }
             text.startsWith("OK:GET_STORAGE") -> ble.readStorage()
             text.startsWith("OK:DELETE_FILE") -> ble.command("GET_STORAGE")

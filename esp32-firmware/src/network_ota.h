@@ -15,7 +15,7 @@
 static void protoAttach(NimBLEServer* srv);
 static void protoLoop();
 static void protoWifiEvent(bool on);
-static inline bool battOkWifi() { return G.batteryPct >= BAT_MIN_WIFI_PCT; }
+static inline bool battOkWifi() { return G.batteryPct < 0 || G.batteryPct >= BAT_MIN_WIFI_PCT; }
 
 static WebServer server(80);
 static bool wifiOtaUploading = false;
@@ -222,7 +222,7 @@ static inline void handleUpdateUpload() {
     otaLastPct = -1;
     httpTag = TagScan();
     if (server.header("X-OTA-Key") != OTA_KEY) rejectOta(401, "bad OTA key");
-    else if (G.batteryPct < BAT_MIN_OTA_PCT) rejectOta(403, "battery below 20%");
+    else if (G.batteryPct >= 0 && G.batteryPct < BAT_MIN_OTA_PCT) rejectOta(403, "battery below 20%");
     else if (G.bleOta || G.streaming) rejectOta(409, "busy (BLE update or stream running)");
     else wifiOtaUploading = true;
   } else if (up.status == UPLOAD_FILE_WRITE) {

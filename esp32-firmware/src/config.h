@@ -6,7 +6,7 @@
 #define ENABLE_SOUND     0   // Phase-2 PWM buzzer on GPIO 10
 #define ENABLE_VIBRATION 0   // Phase-2 vibration motor on GPIO 20
 #define ENABLE_MIC       0   // Phase-2 I2S INMP441
-#define BATTERY_MONITOR  0   // set 1 once the GPIO 2 divider is wired (0 reports 100%)
+#define BATTERY_MONITOR  1   // GPIO 2 via 100k/100k divider; 0 = not wired (reports "n/a")
 
 #if ENABLE_MIC
 #error "Mic not implemented: GPIO 2 is already BAT_ADC. Reassign pins before enabling."
@@ -33,6 +33,11 @@
 // ---------- Battery (R_top = R_bottom, e.g. 100k/100k) ----------
 #define BAT_DIVIDER_RATIO 2.0f
 #define BAT_MIN_OTA_PCT   20
+#define BAT_EMPTY_V       3.20f   // 0 %
+#define BAT_FULL_V        4.20f   // 100 %
+#define BAT_LOW_PCT       15      // sleepy face and warning below this
+#define BAT_PRESENT_V     2.50f   // below this nothing is wired to GPIO 2: report "n/a"
+#define BAT_RING          16      // moving average length (one sample every 500 ms)
 
 // ---------- Timing (ms) ----------
 #define TOUCH_IGNORE_BOOT_MS 1200UL
@@ -43,8 +48,9 @@
 #define TOUCH_XLONG_MS       2500UL
 #define BTN1_LONG_MS         1500UL
 #define BTN2_LONG_MS         2500UL
-#define YAWN_AFTER_MS        30000UL
-#define SLEEP_AFTER_MS       40000UL
+#define YAWN_AFTER_MS        90000UL
+#define SLEEP_AFTER_MS       120000UL   // 2 min without touch, button or BLE command
+#define OLED_CONTRAST_DIM    0x08
 #define WIFI_IDLE_OFF_MS     600000UL
 
 // ---------- Network ----------
@@ -64,7 +70,7 @@
 #define APP_STRM_UUID     "a1d1c0de-0005-4e7b-9a30-5d3b0c9e1a00"   // write no response
 #define APP_OCTL_UUID     "a1d1c0de-0006-4e7b-9a30-5d3b0c9e1a00"   // write + notify
 #define APP_ODAT_UUID     "a1d1c0de-0007-4e7b-9a30-5d3b0c9e1a00"   // write no response
-#define FW_VERSION        "1.0.0"
+#define FW_VERSION        "1.1.0"
 #define BLE_PASSKEY       849273UL          // pairing passkey, same as ECHO_PIN_CODE
 #define APP_SECRET        ECHO_PIN_CODE     // app level AUTH:<secret>
 #define BAT_MIN_WIFI_PCT  10
@@ -129,7 +135,8 @@ struct EchoState {
   uint32_t alarmDurationMs = 0;
   // Battery
   float voltage = 0.0f;
-  int batteryPct = 100;
+  int batteryPct = -1;                  // -1 = unknown (no battery wired)
+  bool lowBatt = false;                 // below BAT_LOW_PCT (with hysteresis)
   // Radio
   bool wifiOn = false;
   volatile WifiRequest wifiReq = WIFI_REQ_NONE;
@@ -142,6 +149,9 @@ struct EchoState {
   uint32_t clockEpoch = 0;              // unix seconds at clockMs
   uint32_t clockMs = 0;
   int16_t clockTz = 0;                  // minutes east of UTC
+  // Study timer finished
+  uint16_t timerDoneMin = 0;            // minutes of the finished session, consumed by protoLoop (EVT:TIMER_DONE)
+  uint32_t celebrateUntil = 0;          // OLED celebration window
 };
 
 static EchoState G;
@@ -172,7 +182,10 @@ static inline void showPopup(const char* text, uint32_t durationMs = 2000) {
 
 static inline void wakeUp() {
   G.lastActivity = millis();
-  if (G.mood == MOOD_SLEEP) G.mood = MOOD_IDLE;
+  if (G.mood == MOOD_SLEEP) {   // woken from sleep: quick surprised blink, then back to idle
+    G.mood = MOOD_SURPRISED;
+    G.moodUntil = millis() + 1100;
+  }
 }
 
 // ---------- Phase-2 feedback hooks (no-ops while disabled) ----------

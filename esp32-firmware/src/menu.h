@@ -68,7 +68,9 @@ static inline void serviceClocks() {
       G.timerLeftMs = G.timerPresetMs;
       screen = SCR_HOME;
       wakeUp();
-      setMood(MOOD_HAPPY, 6000);
+      G.timerDoneMin = (uint16_t)(G.timerPresetMs / 60000UL);   // protoLoop sends EVT:TIMER_DONE
+      G.celebrateUntil = now + 7000UL;
+      setMood(MOOD_HAPPY, 7000);
       showPopup("STUDY DONE! BREAK :)", 6000);
       fxNotify(800);
     } else {
@@ -300,7 +302,8 @@ static inline void drawScreen(Adafruit_SSD1306& d) {
       title(d, "Battery & Sys");
       d.setTextSize(1);
       d.setCursor(0, 14);
-      snprintf(buf, sizeof(buf), "Batt: %d%%  %.2fV", G.batteryPct, G.voltage);
+      if (G.batteryPct < 0) snprintf(buf, sizeof(buf), "Batt: n/a");
+      else snprintf(buf, sizeof(buf), "Batt: %d%%  %.2fV", G.batteryPct, G.voltage);
       d.print(buf);
       d.setCursor(0, 24);
       d.print("Wi-Fi/App: ");

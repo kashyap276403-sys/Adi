@@ -101,29 +101,44 @@ static Input btn2(PIN_BTN_2, true, BTN2_LONG_MS);
 static bool touchReady = false;
 
 // ---------- Battery ----------
-static int voltageToPct(float v) {
-  static const float volts[] = {3.30f, 3.60f, 3.70f, 3.75f, 3.80f, 3.90f, 4.00f, 4.10f, 4.20f};
-  static const int pct[] = {0, 8, 20, 35, 48, 65, 80, 92, 100};
-  if (v <= volts[0]) return 0;
-  for (int i = 1; i < 9; i++) {
-    if (v <= volts[i])
-      return pct[i - 1] + (int)((v - volts[i - 1]) / (volts[i] - volts[i - 1]) * (pct[i] - pct[i - 1]));
-  }
-  return 100;
-}
+// GPIO 2 -> 100k/100k divider. Each sample is 8 ADC reads averaged, the last BAT_RING samples
+// (16 x 500 ms = 8 s) are averaged again (moving average). 3.20 V = 0 %, 4.20 V = 100 %.
+static float batRing[BAT_RING];
+static uint8_t batIdx = 0;
+static bool batFilled = false;
 
 static void readBattery(bool first) {
 #if BATTERY_MONITOR
+  (void)first;
   uint32_t sum = 0;
-  for (int i = 0; i < 16; i++) sum += analogReadMilliVolts(PIN_BAT_ADC);
-  float v = (sum / 16) * BAT_DIVIDER_RATIO / 1000.0f;
-  G.voltage = first ? v : G.voltage * 0.9f + v * 0.1f;
-  G.batteryPct = voltageToPct(G.voltage);
+  for (int i = 0; i < 8; i++) sum += analogReadMilliVolts(PIN_BAT_ADC);
+  float v = (sum / 8) * BAT_DIVIDER_RATIO / 1000.0f;
+  if (!batFilled) {   // seed the window so the first reading is already usable
+    for (int i = 0; i < BAT_RING; i++) batRing[i] = v;
+    batFilled = true;
+  } else {
+    batRing[batIdx] = v;
+    batIdx = (batIdx + 1) % BAT_RING;
+  }
+  float avg = 0;
+  for (int i = 0; i < BAT_RING; i++) avg += batRing[i];
+  avg /= BAT_RING;
+  if (avg < BAT_PRESENT_V) {   // nothing wired to GPIO 2: unknown, never block updates or show low battery
+    G.voltage = 0.0f;
+    G.batteryPct = -1;
+    G.lowBatt = false;
+    return;
+  }
+  G.voltage = avg;
+  float p = (avg - BAT_EMPTY_V) / (BAT_FULL_V - BAT_EMPTY_V) * 100.0f;
+  G.batteryPct = p < 0 ? 0 : (p > 100 ? 100 : (int)(p + 0.5f));
+  if (G.batteryPct < BAT_LOW_PCT) G.lowBatt = true;
+  else if (G.batteryPct >= BAT_LOW_PCT + 3) G.lowBatt = false;   // hysteresis, no flicker around 15 %
 #else
   (void)first;
-  (void)voltageToPct;
   G.voltage = 0.0f;
-  G.batteryPct = 100;
+  G.batteryPct = -1;
+  G.lowBatt = false;
 #endif
 }
 
@@ -284,8 +299,18 @@ static void updateMood() {
   if (G.mood != MOOD_IDLE && G.mood != MOOD_SLEEP && (int32_t)(now - G.moodUntil) >= 0) {
     G.mood = MOOD_IDLE;
   }
-  if (G.mood == MOOD_IDLE && screen == SCR_HOME && !G.timerRunning && now - G.lastActivity >= SLEEP_AFTER_MS) {
+  if (G.mood == MOOD_IDLE && screen == SCR_HOME && !G.timerRunning && !G.streaming && !G.alarmRinging &&
+      now - G.lastActivity >= SLEEP_AFTER_MS) {
     G.mood = MOOD_SLEEP;
+  }
+  // gentle reminder every minute while the battery is low
+  static uint32_t lastLowWarn = 0;
+  if (G.lowBatt && screen == SCR_HOME && G.mood != MOOD_SLEEP && now - lastLowWarn >= 60000UL) {
+    lastLowWarn = now;
+    char b[24];
+    snprintf(b, sizeof(b), "BATTERY LOW %d%%", G.batteryPct);
+    showPopup(b, 3000);
+    fxNotify(200);
   }
 }
 
@@ -305,6 +330,18 @@ static void render() {
     centerText(display, pb, 44, 2);
     display.display();
     return;
+  }
+  // sleeping: dim the OLED, restore the contrast on wake
+  static bool dimNow = false;
+  bool wantDim = (G.mood == MOOD_SLEEP && screen == SCR_HOME && !G.streaming);
+  if (wantDim != dimNow) {
+    dimNow = wantDim;
+    if (wantDim) {
+      display.ssd1306_command(SSD1306_SETCONTRAST);
+      display.ssd1306_command(OLED_CONTRAST_DIM);
+    } else {
+      display.dim(false);
+    }
   }
   if (G.streaming && streamHasFrame && !G.alarmRinging) {   // live frames from the phone
     if (streamTakeFrame(display.getBuffer())) display.display();
@@ -355,7 +392,7 @@ void loop() {
   esp_task_wdt_reset();
 
   static uint32_t lastBattery = 0;
-  if (millis() - lastBattery >= 2000) {
+  if (millis() - lastBattery >= 500) {
     lastBattery = millis();
     readBattery(false);
   }
@@ -363,7 +400,7 @@ void loop() {
   handleButtons();
   handleTouch();
   serviceClocks();
-  if (G.alarmRinging && G.screenOff) screenSet(true);   // an alarm must be visible
+  if ((G.alarmRinging || (int32_t)(G.celebrateUntil - millis()) > 0) && G.screenOff) screenSet(true);   // alarm and timer-done must be visible
   updateMood();
   networkLoop();
   fxUpdate();

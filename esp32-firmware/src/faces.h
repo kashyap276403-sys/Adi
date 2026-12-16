@@ -112,17 +112,24 @@ static inline void drawFace(Adafruit_SSD1306& d) {
       oy = (int)anim.gazeY;
       bool yawning = !G.timerRunning && idle > YAWN_AFTER_MS;
       float open = yawning ? 0.45f : blinkOpenness();
+      if (G.lowBatt) {   // sleepy, drooping eyes while the battery is low
+        if (open > 0.5f) open = 0.5f;
+        oy += 4;
+      }
       drawOpenEye(d, EYE_LX + ox, EYE_Y + oy, EYE_W, EYE_H, open);
       drawOpenEye(d, EYE_RX + ox, EYE_Y + oy, EYE_W, EYE_H, open);
       if (yawning) d.fillCircle(64, 55, 3 + (int)((now / 300) % 4), SSD1306_WHITE);
       break;
     }
     case MOOD_SLEEP: {
-      d.fillRect(EYE_LX - 14, EYE_Y, 11, 3, SSD1306_WHITE);
-      d.fillRect(EYE_LX + 3, EYE_Y, 11, 3, SSD1306_WHITE);
-      d.fillRect(EYE_RX - 14, EYE_Y, 11, 3, SSD1306_WHITE);
-      d.fillRect(EYE_RX + 3, EYE_Y, 11, 3, SSD1306_WHITE);
-      int f = (now / 500) % 3;
+      // slow breathing: the closed eyes sink and thicken on every breath (about 8 s per cycle)
+      float br = (sinf(now / 1300.0f) + 1.0f) * 0.5f;
+      int dy = (int)(br * 3.0f), lid = 2 + (int)(br * 2.0f);
+      d.fillRect(EYE_LX - 14, EYE_Y + dy, 11, lid, SSD1306_WHITE);
+      d.fillRect(EYE_LX + 3, EYE_Y + dy, 11, lid, SSD1306_WHITE);
+      d.fillRect(EYE_RX - 14, EYE_Y + dy, 11, lid, SSD1306_WHITE);
+      d.fillRect(EYE_RX + 3, EYE_Y + dy, 11, lid, SSD1306_WHITE);
+      int f = (now / 900) % 3;
       d.setTextSize(1);
       d.setCursor(100, 16 - f * 3);
       d.print("z");
@@ -306,8 +313,40 @@ static inline void drawPopup(Adafruit_SSD1306& d) {
   }
 }
 
+// Study session finished: happy eyes, falling confetti and stars
+static inline void drawCelebrate(Adafruit_SSD1306& d) {
+  uint32_t now = millis();
+  int bob = (now / 150) % 2 ? -2 : 0;
+  drawCaret(d, EYE_LX, EYE_Y - 2 + bob);
+  drawCaret(d, EYE_RX, EYE_Y - 2 + bob);
+  for (int i = 0; i < 18; i++) {
+    int x = (i * 47 + 9) % 124 + 2;
+    int y = (int)((now / 22 + i * 19) % 76) - 8;
+    if (i % 4 == 0) drawStar(d, x, y);
+    else d.fillRect(x, y, 2, 2, SSD1306_WHITE);
+  }
+  for (int i = 0; i < 4; i++) {
+    int y = 46 - (int)((now / 50 + i * 14) % 44);
+    drawHeart(d, 20 + i * 29, y);
+  }
+}
+
+// Blinking battery with an exclamation mark, shown while the battery is low
+static inline void drawLowBatt(Adafruit_SSD1306& d) {
+  d.drawRect(54, 1, 16, 9, SSD1306_WHITE);
+  d.fillRect(70, 3, 2, 5, SSD1306_WHITE);
+  d.fillRect(56, 3, 3, 5, SSD1306_WHITE);
+  if ((millis() / 500) % 2) {
+    d.setTextSize(1);
+    d.setCursor(76, 2);
+    d.print("!");
+  }
+}
+
 static inline void drawHome(Adafruit_SSD1306& d) {
-  drawFace(d);
+  if ((int32_t)(G.celebrateUntil - millis()) > 0) drawCelebrate(d);
+  else drawFace(d);
+  if (G.lowBatt) drawLowBatt(d);
   if (G.timerRunning) drawTimerPill(d);
   if (G.keyLock) drawLockIcon(d, 118, 1);
   if (!G.timerRunning && G.clockSet && G.mood != MOOD_SLEEP) {
