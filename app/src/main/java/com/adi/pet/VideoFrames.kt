@@ -45,6 +45,100 @@ object Frames {
  * Decodes an MP4 into 1-bit frames on a background thread. Frames are taken at [fps] steps of the timeline
  * (MediaMetadataRetriever, so no extra libraries) and kept in memory so the player can pause, scrub and loop.
  */
+/** Anything that can be stopped while it works. */
+interface Cancelable {
+    var cancelled: Boolean
+}
+
+/**
+ * Turns a GIF (or a still picture) into 1-bit 128x64 frames. Animated GIFs are sampled at [fps] using
+ * android.graphics.Movie, which handles frame timing and disposal for us.
+ */
+@Suppress("DEPRECATION")
+class GifConverter(
+    private val ctx: Context,
+    private val uri: Uri,
+    private val fps: Int,
+    private val dither: Boolean,
+    private val onProgress: (done: Int, total: Int) -> Unit,
+    private val onDone: (frames: List<ByteArray>, note: String?, error: String?) -> Unit
+) : Cancelable {
+    @Volatile
+    override var cancelled = false
+
+    private val main = Handler(Looper.getMainLooper())
+
+    fun start() {
+        Thread({ run() }, "gif-convert").start()
+    }
+
+    private fun post(r: () -> Unit) {
+        main.post(r)
+    }
+
+    private fun run() {
+        try {
+            val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            if (bytes == null || bytes.isEmpty()) {
+                post { onDone(emptyList(), null, "Could not open this file") }
+                return
+            }
+            if (bytes.size > 25 * 1024 * 1024) {
+                post { onDone(emptyList(), null, "This file is too big (limit 25 MB)") }
+                return
+            }
+            val movie = try { android.graphics.Movie.decodeByteArray(bytes, 0, bytes.size) } catch (e: Exception) { null }
+            val out = ArrayList<ByteArray>()
+            if (movie != null && movie.duration() > 0 && movie.width() > 0 && movie.height() > 0) {
+                val dur = movie.duration()
+                val w = movie.width()
+                val h = movie.height()
+                val scale = minOf(Proto.W / w.toFloat(), Proto.H / h.toFloat())
+                val wanted = (dur.toLong() * fps / 1000L).toInt().coerceAtLeast(1)
+                val total = minOf(wanted, MAX_FRAMES)
+                val bmp = android.graphics.Bitmap.createBitmap(Proto.W, Proto.H, android.graphics.Bitmap.Config.ARGB_8888)
+                val cv = android.graphics.Canvas(bmp)
+                for (i in 0 until total) {
+                    if (cancelled) {
+                        post { onDone(emptyList(), null, "Cancelled") }
+                        return
+                    }
+                    movie.setTime((i.toLong() * 1000L / fps).toInt() % dur)
+                    cv.drawColor(android.graphics.Color.BLACK)
+                    cv.save()
+                    cv.translate((Proto.W - w * scale) / 2f, (Proto.H - h * scale) / 2f)
+                    cv.scale(scale, scale)
+                    movie.draw(cv, 0f, 0f)
+                    cv.restore()
+                    out.add(Frames.bitmapToPages(bmp, dither))
+                    if ((i + 1) % 4 == 0 || i + 1 == total) post { onProgress(i + 1, total) }
+                }
+                bmp.recycle()
+                val note = if (wanted > total) "Only the first ${total / fps} s were converted (limit $MAX_FRAMES frames)" else null
+                post { onDone(out, note, null) }
+            } else {
+                val src = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                if (src == null) {
+                    post { onDone(emptyList(), null, "This is not a GIF or picture the phone can read") }
+                    return
+                }
+                val scale = minOf(Proto.W / src.width.toFloat(), Proto.H / src.height.toFloat())
+                val dw = maxOf(1, Math.round(src.width * scale))
+                val dh = maxOf(1, Math.round(src.height * scale))
+                val scaled = android.graphics.Bitmap.createScaledBitmap(src, dw, dh, true)
+                out.add(Frames.bitmapToPages(scaled, dither))
+                post { onProgress(1, 1); onDone(out, "Still picture: 1 frame", null) }
+            }
+        } catch (e: Exception) {
+            post { onDone(emptyList(), null, "Could not read the file: ${e.message}") }
+        }
+    }
+
+    companion object {
+        const val MAX_FRAMES = 1500
+    }
+}
+
 class VideoConverter(
     private val ctx: Context,
     private val uri: Uri,
@@ -52,9 +146,9 @@ class VideoConverter(
     private val dither: Boolean,
     private val onProgress: (done: Int, total: Int) -> Unit,
     private val onDone: (frames: List<ByteArray>, note: String?, error: String?) -> Unit
-) {
+) : Cancelable {
     @Volatile
-    var cancelled = false
+    override var cancelled = false
 
     private val main = Handler(Looper.getMainLooper())
 

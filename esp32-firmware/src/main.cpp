@@ -95,7 +95,7 @@ class Input {
 
 static Input touchLeft(PIN_TOUCH_LEFT, false, TOUCH_LONG_MS);
 static Input touchRight(PIN_TOUCH_RIGHT, false, TOUCH_LONG_MS, TOUCH_XLONG_MS);
-static Input touchTop(PIN_TOUCH_TOP, false, TOUCH_LONG_MS);
+static Input touchTop(PIN_TOUCH_TOP, false, TOUCH_LONG_MS, TOUCH_XLONG_MS);   // hold 2.5 s = purr
 static Input btn1(PIN_BTN_1, true, BTN1_LONG_MS);
 static Input btn2(PIN_BTN_2, true, BTN2_LONG_MS);
 static bool touchReady = false;
@@ -127,9 +127,13 @@ static void readBattery(bool first) {
     G.voltage = 0.0f;
     G.batteryPct = -1;
     G.lowBatt = false;
+    G.battCutoff = false;
     return;
   }
   G.voltage = avg;
+  static uint8_t cutCount = 0;   // consecutive samples under the cutoff
+  cutCount = (avg < BAT_CUTOFF_V) ? (cutCount < 255 ? cutCount + 1 : 255) : 0;
+  G.battCutoff = cutCount >= BAT_CUTOFF_SAMPLES || (first && avg < BAT_CUTOFF_V);
   float p = (avg - BAT_EMPTY_V) / (BAT_FULL_V - BAT_EMPTY_V) * 100.0f;
   G.batteryPct = p < 0 ? 0 : (p > 100 ? 100 : (int)(p + 0.5f));
   if (G.batteryPct < BAT_LOW_PCT) G.lowBatt = true;
@@ -143,17 +147,29 @@ static void readBattery(bool first) {
 }
 
 // ---------- Power ----------
-static void enterDeepSleep() {
+// lowBatt = true: the cell fell under BAT_CUTOFF_V, stop everything to protect it
+static void enterDeepSleep(bool lowBatt = false) {
   wifiStop();
   if (displayOk) {
     display.clearDisplay();
     display.setTextWrap(false);
     display.setTextColor(SSD1306_WHITE);
-    centerText(display, "BYE!", 24, 2);
+    if (lowBatt) {
+      centerText(display, "BATTERY EMPTY", 14, 1);
+      centerText(display, "CHARGE ME", 30, 2);
+    } else {
+      centerText(display, "BYE!", 24, 2);
+    }
     display.display();
   }
+  if (lowBatt) {
+    for (int i = 0; i < 30; i++) {   // leave the message readable for 1.5 s
+      esp_task_wdt_reset();
+      delay(50);
+    }
+  }
   // Wait for release, otherwise the chip wakes immediately
-  while (digitalRead(PIN_BTN_1) == LOW) {
+  while (digitalRead(PIN_BTN_1) == LOW || digitalRead(PIN_BTN_2) == LOW) {
     esp_task_wdt_reset();
     delay(10);
   }
@@ -163,11 +179,74 @@ static void enterDeepSleep() {
     display.display();
     display.ssd1306_command(SSD1306_DISPLAYOFF);
   }
-  esp_deep_sleep_enable_gpio_wakeup(1ULL << PIN_BTN_1, ESP_GPIO_WAKEUP_GPIO_LOW);
+  esp_deep_sleep_enable_gpio_wakeup((1ULL << PIN_BTN_1) | (1ULL << PIN_BTN_2), ESP_GPIO_WAKEUP_GPIO_LOW);
   esp_deep_sleep_start();
 }
 
+// ---------- Stored animation (/anim.bin, 1024-byte frames) ----------
+static File animFile;
+static bool animOn = false;
+static uint16_t animFrames = 0;
+static uint32_t animT0 = 0;
+static int animLast = -1;
+
+static void animStop() {
+  if (animOn) animFile.close();
+  animOn = false;
+  G.animActive = false;
+}
+
+static void animService() {
+  if (G.animReq == 0 && !(animOn && (G.streaming || G.alarmRinging))) return;
+  uint8_t req = G.animReq;
+  G.animReq = 0;
+  if (animOn && (G.streaming || G.alarmRinging)) req = 2;
+  if (req == 2) {
+    animStop();
+  } else if (req == 1) {
+    animStop();
+    if (G.streaming) return;
+    animFile = LittleFS.open("/anim.bin", "r");
+    if (!animFile) {
+      showPopup("NO ANIMATION SAVED", 2000);
+      return;
+    }
+    animFrames = animFile.size() / 1024;
+    if (animFrames == 0) {
+      animFile.close();
+      return;
+    }
+    animOn = true;
+    G.animActive = true;
+    animT0 = millis();
+    animLast = -1;
+    wakeUp();
+  }
+}
+
 // ---------- Input handling ----------
+// Routine from the app: night sleep (screen off) and morning wake-up, needs the synced clock
+static void schedService() {
+  static uint32_t lastKey = 0;
+  LocalTime t;
+  if (!localTime(t)) return;
+  int m = t.h * 60 + t.m;
+  uint32_t key = t.dayNo * 1440UL + m;
+  if (key == lastKey) return;
+  lastKey = key;
+  if (G.schedSleepMin >= 0 && m == G.schedSleepMin) {
+    G.mood = MOOD_SLEEP;
+    screenSet(false);
+  }
+  if (G.schedWakeMin >= 0 && m == G.schedWakeMin) {
+    screenSet(true);
+    wakeUp();
+    setMood(MOOD_HAPPY, 6000);
+    showPopup("GOOD MORNING!", 5000);
+    fxNotify(300);
+  }
+}
+
 static void handleButtons() {
   InputEvent a = btn1.poll();
   InputEvent b = btn2.poll();
@@ -180,6 +259,12 @@ static void handleButtons() {
       return;
     }
     wakeUp();
+    if (animOn) {   // any key ends the stored animation
+      animStop();
+      btn1.cancel();
+      btn2.cancel();
+      return;
+    }
     if (G.alarmRinging) {
       alarmDismiss();
       btn1.cancel();
@@ -191,8 +276,8 @@ static void handleButtons() {
   if (a.longStart && !G.bleOta) enterDeepSleep();
   if (G.bleOta) return;   // no menu or reset keys while a firmware transfer runs
 
-  // Nokia-style navigation with two buttons.
-  //   Home:  BTN1 = open menu, BTN1 x2 = mute, BTN2 = key lock
+  // Two-button navigation.
+  //   Home pages: BTN1 = next page, BTN1 x2 = open menu, BTN1 x3 = mute, BTN2 = select (depends on the page)
   //   Menu:  BTN1 = back, BTN2 = next, BTN2 x2 = open/select
   //   Stream: BTN1 = stop the live stream
   if (G.streaming) {
@@ -202,17 +287,16 @@ static void handleButtons() {
     if (b.clicks == 1) menuKey(KEY_NEXT);
     else if (b.clicks >= 2) menuKey(KEY_OPEN);
   } else {
-    if (a.clicks == 1) menuToggle();
-    else if (a.clicks >= 2) {
+    if (a.clicks == 1) {
+      pageNext();
+      wakeUp();
+    } else if (a.clicks == 2) menuToggle();
+    else if (a.clicks >= 3) {
       G.mute = !G.mute;
       wakeUp();
       showPopup(G.mute ? "SILENT MODE ON" : "SOUND ON");
     }
-    if (b.clicks == 1) {
-      G.keyLock = !G.keyLock;
-      wakeUp();
-      showPopup(G.keyLock ? "KEYS LOCKED" : "KEYS UNLOCKED");
-    }
+    if (b.clicks) pageSelect(b.clicks);
   }
 
   if (b.longStart && !G.bleOta) ESP.restart();
@@ -241,6 +325,13 @@ static void handleTouch() {
     }
     wakeUp();
     fxNotify(30);
+    if (animOn) {
+      animStop();
+      touchLeft.cancel();
+      touchRight.cancel();
+      touchTop.cancel();
+      return;
+    }
     if (G.alarmRinging) {
       alarmDismiss();
       touchLeft.cancel();
@@ -262,12 +353,40 @@ static void handleTouch() {
     return;
   }
 
+  // Other pages: the sensors act as soft keys instead of poking the face
+  if (G.homePage != 0) {
+    if (G.homePage == 3) {            // notes: Left = previous page, Right = next page
+      if (l.clicks) notesScroll(false);
+      if (r.clicks) notesScroll(true);
+    } else if (G.homePage == 2) {     // pomodoro: Top = start / pause
+      if (t.clicks == 1) pageSelect(1);
+    }
+    return;
+  }
+
+  // Left + Right together: tickle, dizzy
+  if ((l.pressed && touchRight.isDown()) || (r.pressed && touchLeft.isDown())) {
+    setMood(MOOD_DIZZY, 3200);
+    showPopup("HEHE! GUDGUDI!", 3000);
+    fxNotify(150);
+    touchLeft.cancel();
+    touchRight.cancel();
+    touchTop.cancel();
+    return;
+  }
+
   // Top sensor
-  if (t.longStart) setMood(MOOD_HAPPY, 3000);
+  if (t.xlongStart) {                 // hold 2.5 s: purr
+    setMood(MOOD_HAPPY, 4500);
+    showPopup("PRRR... :)", 3000);
+    fxNotify(250);
+  } else if (t.longStart) setMood(MOOD_HAPPY, 3000);
   if (t.clicks >= 3) {
     setMood(MOOD_DIZZY, 3500);
     showPopup("OUCH! MAT MARO!", 3500);
-  } else if (t.clicks >= 1) {
+  } else if (t.clicks == 2) {          // double tap: wink
+    setMood(MOOD_WINK, 2000);
+  } else if (t.clicks == 1) {
     setMood(MOOD_SURPRISED, 1500);
   }
 
@@ -343,6 +462,15 @@ static void render() {
       display.dim(false);
     }
   }
+  if (animOn && !G.alarmRinging) {   // stored animation from /anim.bin
+    int idx = (int)(((millis() - animT0) * G.animFps / 1000UL) % animFrames);
+    if (idx != animLast) {
+      animLast = idx;
+      animFile.seek((uint32_t)idx * 1024);
+      if (animFile.read(display.getBuffer(), 1024) == 1024) display.display();
+    }
+    return;
+  }
   if (G.streaming && streamHasFrame && !G.alarmRinging) {   // live frames from the phone
     if (streamTakeFrame(display.getBuffer())) display.display();
     return;
@@ -367,6 +495,9 @@ void setup() {
   analogSetPinAttenuation(PIN_BAT_ADC, ADC_11db);
   readBattery(true);
 
+  if (!LittleFS.begin(true)) Serial.println("LittleFS mount failed");
+  schedLoad();
+
   Wire.begin(PIN_SDA, PIN_SCL);
   Wire.setClock(400000);
   displayOk = display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR);
@@ -374,13 +505,23 @@ void setup() {
     display.setTextWrap(false);
     display.clearDisplay();
     display.setTextColor(SSD1306_WHITE);
-    centerText(display, "ECHO OS", 24, 2);
+    bool logo = false;   // custom boot logo: /boot.bin, one 1024-byte frame
+    File lf = LittleFS.open("/boot.bin", "r");
+    if (lf && lf.size() == 1024) logo = (lf.read(display.getBuffer(), 1024) == 1024);
+    if (lf) lf.close();
+    if (!logo) centerText(display, "ECHO OS", 24, 2);
     display.display();
+    if (logo) {
+      for (int i = 0; i < 24; i++) {   // about 1.2 s
+        esp_task_wdt_reset();
+        delay(50);
+      }
+    }
   } else {
     Serial.println("SSD1306 init failed");
   }
 
-  if (!LittleFS.begin(true)) Serial.println("LittleFS mount failed");
+  if (G.battCutoff) enterDeepSleep(true);   // cell already below the cutoff at power-up
 
   networkBegin(&display);
   randomSeed(esp_random());
@@ -397,9 +538,13 @@ void loop() {
     readBattery(false);
   }
 
+  if (G.battCutoff && !G.bleOta) enterDeepSleep(true);
+
   handleButtons();
   handleTouch();
   serviceClocks();
+  animService();
+  schedService();
   if ((G.alarmRinging || (int32_t)(G.celebrateUntil - millis()) > 0) && G.screenOff) screenSet(true);   // alarm and timer-done must be visible
   updateMood();
   networkLoop();

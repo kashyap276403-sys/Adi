@@ -313,6 +313,52 @@ static inline void drawPopup(Adafruit_SSD1306& d) {
   }
 }
 
+// Banner from the phone (WhatsApp / Telegram / call / other): icon + sender, about 5 s
+static void drawNotifIcon(Adafruit_SSD1306& d, char icon, int x, int y) {
+  switch (icon) {
+    case 'W':   // chat bubble
+      d.drawRoundRect(x, y, 16, 11, 3, SSD1306_WHITE);
+      d.fillTriangle(x + 3, y + 10, x + 3, y + 15, x + 8, y + 10, SSD1306_WHITE);
+      d.fillRect(x + 4, y + 5, 2, 2, SSD1306_WHITE);
+      d.fillRect(x + 7, y + 5, 2, 2, SSD1306_WHITE);
+      d.fillRect(x + 10, y + 5, 2, 2, SSD1306_WHITE);
+      break;
+    case 'T':   // paper plane
+      d.drawTriangle(x, y + 7, x + 15, y, x + 10, y + 15, SSD1306_WHITE);
+      d.drawLine(x + 15, y, x + 5, y + 10, SSD1306_WHITE);
+      d.fillTriangle(x + 5, y + 10, x + 6, y + 14, x + 8, y + 11, SSD1306_WHITE);
+      break;
+    case 'C':   // phone handset
+      d.fillRoundRect(x, y + 1, 6, 5, 1, SSD1306_WHITE);
+      d.fillRoundRect(x + 10, y + 10, 6, 5, 1, SSD1306_WHITE);
+      d.drawLine(x + 3, y + 5, x + 12, y + 11, SSD1306_WHITE);
+      d.drawLine(x + 4, y + 4, x + 13, y + 10, SSD1306_WHITE);
+      d.drawLine(x + 9, y + 1, x + 14, y + 6, SSD1306_WHITE);
+      break;
+    default:    // bell
+      d.fillRoundRect(x + 4, y + 1, 8, 9, 3, SSD1306_WHITE);
+      d.fillRect(x + 1, y + 10, 14, 2, SSD1306_WHITE);
+      d.fillCircle(x + 8, y + 14, 1, SSD1306_WHITE);
+      break;
+  }
+}
+
+static void drawNotif(Adafruit_SSD1306& d) {
+  if ((int32_t)(G.notifUntil - millis()) <= 0) return;
+  d.fillRect(0, 0, SCREEN_W, 21, SSD1306_BLACK);
+  d.drawRect(0, 0, SCREEN_W, 21, SSD1306_WHITE);
+  drawNotifIcon(d, G.notifIcon, 3, 3);
+  const char* label = G.notifIcon == 'W' ? "WhatsApp" : G.notifIcon == 'T' ? "Telegram" : G.notifIcon == 'C' ? "Call" : "Message";
+  d.setTextSize(1);
+  d.setCursor(24, 3);
+  d.print(label);
+  char t[19];
+  strncpy(t, G.notifTitle, sizeof(t) - 1);
+  t[sizeof(t) - 1] = '\0';
+  d.setCursor(24, 12);
+  d.print(t);
+}
+
 // Study session finished: happy eyes, falling confetti and stars
 static inline void drawCelebrate(Adafruit_SSD1306& d) {
   uint32_t now = millis();
@@ -367,4 +413,5 @@ static inline void drawHome(Adafruit_SSD1306& d) {
     d.print("W");
   }
   drawPopup(d);
+  drawNotif(d);
 }

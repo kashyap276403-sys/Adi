@@ -22,11 +22,11 @@ data class StatusInfo(
     val clock: String,
     val authed: Boolean
 ) {
-    fun summary(): String {
+    fun summary(rssi: Int = 0): String {
         val bat = if (battery >= 0) "$battery%" + (if (millivolts > 0) " (" + String.format("%.2f", millivolts / 1000.0) + "V)" else "") else "n/a"
         val tmr = String.format("%02d:%02d", timerSec / 60, timerSec % 60)
         return "screen $mode   mood $mood\n" +
-            "battery $bat   clock $clock\n" +
+            "battery $bat   clock $clock" + (if (rssi != 0) "   signal $rssi dBm" else "") + "\n" +
             "timer $tmr ${if (timerRunning) "running" else "idle"}   mute ${if (mute) "on" else "off"}   lock ${if (keyLock) "on" else "off"}\n" +
             "display ${if (screenOn) "on" else "off"}   Wi-Fi $wifi${if (ip.isNotEmpty()) " $ip" else ""}\n" +
             "FW $version   up ${uptime}s"

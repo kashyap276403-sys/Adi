@@ -10,13 +10,14 @@ Android app and ESP32-C3 firmware for the **ECHO-BOT** desk pet (OLED robot face
 
 ## Hardware lock
 
-OLED SDA 6 / SCL 7, touch Top 5 / Left 3 / Right 4, buttons 0 and 1, `BATTERY_MONITOR 0`, passkey and app secret `849273`, Wi-Fi backup hotspot `ECHO-BOT` / `Echo#8492`.
+OLED SDA 6 / SCL 7, touch Top 3 / Left 4 / Right 5, buttons 0 and 1, battery on GPIO 2 (100k + 100k divider), passkey and app secret `849273`, Wi-Fi backup hotspot `ECHO-BOT` / `Echo#8492`.
 
 ## Pet features
 
 - Bold pixel-art robot faces: idle with blinking and gaze, happy, surprised, dizzy, angry (sloped brows), look left/right, wink, whistle, tickle, sleep, **DJ sunglasses**, **floating brows**. Focus glasses while the study timer runs.
 - Touch gestures on the face screen (tap, double tap, hold, triple tap) and a Nokia-style menu: Study Timer, Stopwatch, Study Alarm, Mini-Tools (coin, dice, breathing), Battery & Sys. The menu works with the three touch soft keys or with the two buttons (Button 1 = back, Button 2 = next, Button 2 twice = open). Full table in `docs/BLE_API_SPEC.md` section 10.
 - **1.1.0:** the clock is set automatically on connect, real battery percent (GPIO 2) with a sleepy low-battery face under 15 %, auto-sleep after 2 minutes with a dimmed screen and instant wake on touch or button, and a confetti animation plus phone vibration and notification when a study session ends.
+- **1.2.0:** four home pages (eyes, desk clock, Pomodoro, notes viewer), gestures (double-tap Top = wink, hold Top = purr, Left+Right = tickle), boot logo and stored animation from LittleFS, notification banners (WhatsApp, Telegram, calls), night-sleep and morning-wake routine, exact battery voltage with deep sleep below 3.30 V.
 - Clock synced from the phone, popup messages from the app, live 128x64 drawing stream, BLE firmware update, Wi-Fi backup update.
 
 ## App tabs
@@ -30,7 +31,9 @@ OLED SDA 6 / SCL 7, touch Top 5 / Left 3 / Right 4, buttons 0 and 1, `BATTERY_MO
   - **Pixel pad tools**: Clear, Invert, pen/eraser, **Preview** (shows the pad as the OLED will), **Send to Pet**, and a 64x32 "big cell" grid for easier finger drawing.
   - **Now playing**: shows the song from Echo Music, YouTube Music or any media app on the pet with DJ sunglasses, a scrolling title and artist, and animated bars (animated, not a real spectrum). Needs "Notification access" switched on once in Android settings. Keep the app open while it runs.
   Nothing is flashed, all of it goes over the live BLE stream. Real frame rate depends on the BLE link, a busy link drops frames instead of slowing the clip.
-- **Storage**: flash and slot info, LittleFS files with delete, erase the old OTA slot.
+- **Storage**: flash and slot info, LittleFS files with delete, erase the old OTA slot. **Notes for the pet** (write or paste text, uploaded as `.txt`), **boot logo and animation** upload.
+- **Stream** also has **Choose GIF / picture** (converted to 1-bit 128x64 and streamed).
+- **Connect** has a background link switch (foreground service, auto reconnect). **Control** has the routine scheduler, notification mirroring with app filters, and live signal strength (dBm) and battery voltage in the status card.
 - **Update**: BLE firmware upload (progress, CRC, resend on gaps) and Wi-Fi backup on/off.
 
 ## Build

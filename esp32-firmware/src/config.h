@@ -15,9 +15,9 @@
 // ---------- Pins ----------
 #define PIN_SDA         6
 #define PIN_SCL         7
-#define PIN_TOUCH_LEFT  3
-#define PIN_TOUCH_RIGHT 4
-#define PIN_TOUCH_TOP   5
+#define PIN_TOUCH_TOP   3   // Top / head
+#define PIN_TOUCH_LEFT  4
+#define PIN_TOUCH_RIGHT 5
 #define PIN_BTN_1       0
 #define PIN_BTN_2       1
 #define PIN_BAT_ADC     2
@@ -33,7 +33,9 @@
 // ---------- Battery (R_top = R_bottom, e.g. 100k/100k) ----------
 #define BAT_DIVIDER_RATIO 2.0f
 #define BAT_MIN_OTA_PCT   20
-#define BAT_EMPTY_V       3.20f   // 0 %
+#define BAT_EMPTY_V       3.30f   // 0 %
+#define BAT_CUTOFF_V      3.30f   // below this for BAT_CUTOFF_SAMPLES samples: deep sleep to protect the cell
+#define BAT_CUTOFF_SAMPLES 20     // 20 x 500 ms = 10 s
 #define BAT_FULL_V        4.20f   // 100 %
 #define BAT_LOW_PCT       15      // sleepy face and warning below this
 #define BAT_PRESENT_V     2.50f   // below this nothing is wired to GPIO 2: report "n/a"
@@ -70,7 +72,7 @@
 #define APP_STRM_UUID     "a1d1c0de-0005-4e7b-9a30-5d3b0c9e1a00"   // write no response
 #define APP_OCTL_UUID     "a1d1c0de-0006-4e7b-9a30-5d3b0c9e1a00"   // write + notify
 #define APP_ODAT_UUID     "a1d1c0de-0007-4e7b-9a30-5d3b0c9e1a00"   // write no response
-#define FW_VERSION        "1.1.0"
+#define FW_VERSION        "1.2.0"
 #define BLE_PASSKEY       849273UL          // pairing passkey, same as ECHO_PIN_CODE
 #define APP_SECRET        ECHO_PIN_CODE     // app level AUTH:<secret>
 #define BAT_MIN_WIFI_PCT  10
@@ -152,6 +154,21 @@ struct EchoState {
   // Study timer finished
   uint16_t timerDoneMin = 0;            // minutes of the finished session, consumed by protoLoop (EVT:TIMER_DONE)
   uint32_t celebrateUntil = 0;          // OLED celebration window
+  // 1.2.0
+  uint8_t homePage = 0;                 // 0 eyes, 1 clock, 2 pomodoro, 3 notes
+  uint32_t pageShownAt = 0;
+  bool use24h = true;
+  bool bleLink = false;                 // a phone is connected (clock page icon)
+  bool battCutoff = false;              // battery under BAT_CUTOFF_V long enough: deep sleep
+  int16_t schedSleepMin = -1;           // minute of day for the night sleep, -1 = off
+  int16_t schedWakeMin = -1;            // minute of day for the morning wake-up, -1 = off
+  bool notesDirty = true;               // file list changed, reload notes
+  uint8_t animReq = 0;                  // 1 = start stored animation, 2 = stop (serviced in main loop)
+  uint8_t animFps = 10;
+  bool animActive = false;              // a stored animation is playing
+  char notifTitle[24] = "";             // banner from the phone: app icon id + sender
+  char notifIcon = 'N';
+  uint32_t notifUntil = 0;
 };
 
 static EchoState G;
@@ -167,6 +184,19 @@ static inline void formatClock(char* out, size_t cap, bool seconds) {
   gmtime_r(&t, &tmv);
   if (seconds) snprintf(out, cap, "%02d:%02d:%02d", tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
   else snprintf(out, cap, "%02d:%02d", tmv.tm_hour, tmv.tm_min);
+}
+
+// Local date and time from the synced clock. Returns false until TIME: arrived.
+struct LocalTime { int h, m, s, wday, day, mon, year; uint32_t dayNo; };
+static inline bool localTime(LocalTime& o) {
+  if (!G.clockSet) return false;
+  time_t t = (time_t)(G.clockEpoch + (millis() - G.clockMs) / 1000UL) + (time_t)G.clockTz * 60;
+  struct tm tmv;
+  gmtime_r(&t, &tmv);
+  o.h = tmv.tm_hour; o.m = tmv.tm_min; o.s = tmv.tm_sec; o.wday = tmv.tm_wday;
+  o.day = tmv.tm_mday; o.mon = tmv.tm_mon; o.year = tmv.tm_year + 1900;
+  o.dayNo = (uint32_t)(t / 86400);
+  return true;
 }
 
 static inline void setMood(Mood m, uint32_t durationMs) {

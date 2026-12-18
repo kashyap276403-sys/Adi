@@ -8,9 +8,9 @@ All multi-byte integers are **little endian**. All text is ASCII, UTF-8 is not s
 | Function | GPIO | Notes |
 |---|---|---|
 | OLED SDA / SCL | 6 / 7 | SSD1306 0x3C, 128x64 |
-| Touch Top / Left / Right | 5 / 3 / 4 | active HIGH, internal pull-down |
+| Touch Top / Left / Right | 3 / 4 / 5 | active HIGH (1.1.0 had 5 / 3 / 4; swap the three `PIN_TOUCH_*` lines in `config.h` if your wiring is the old one), internal pull-down |
 | Button 1 / Button 2 | 0 / 1 | active LOW, internal pull-up. Button 1 also wakes from deep sleep |
-| Battery ADC | 2 | `BATTERY_MONITOR 0`: reports 100 %, battery guards never trip. Set to 1 once a 100k/100k divider is wired |
+| Battery ADC | 2 | 100k + 100k divider, 3.30 V = 0 %, 4.20 V = 100 %. Under 2.5 V = nothing wired = unknown, no guard trips. GPIO 2 is a C3 strapping pin: keep the divider high impedance at reset |
 | Buzzer / vibration / mic SD | 10 / 20 / 21 | phase 2, disabled by `ENABLE_SOUND`, `ENABLE_VIBRATION`, `ENABLE_MIC` |
 
 Locked values (`config.h`): BLE passkey and app secret `849273`, Wi-Fi backup access point `ECHO-BOT` / `Echo#8492` (192.168.4.1), OTA header key `ECHO_OTA_2026`, `display.setTextWrap(false)`.
@@ -237,3 +237,34 @@ Every 1.0.0 command, characteristic, JSON key and OTA opcode is unchanged. A 1.0
 Command table (old and new together): `HELLO`, `AUTH:<secret>`, `MOOD:<name>`, `MODE:<HOME|PET|MENU>`, `TEXT:<msg>`, `SLEEP:<0|1>`, `TIME:<unix>[:<tz>]`, `TIMER:START[:min]|PAUSE|RESET`, `ALARM:<min>`, `MUTE:<0|1>`, `KEYLOCK:<0|1>`, `GET_STATUS`, `WIFI:ON|OFF`, `GET_STORAGE`, `CLEAN_OLD_OTA`, `DELETE_FILE:<path>`, `STREAM_START`, `STREAM_STOP`. Events: `EVT:TIMER_DONE`, `EVT:STREAM_STOP`, `EVT:WIFI_ON`, `EVT:WIFI_OFF`, `EVT:CLEAN_DONE`, `EVT:CLEAN_FAIL`.
 
 Hardware note: the battery divider sits on GPIO 2, which is an ESP32-C3 strapping pin. With 100k/100k it normally boots fine. If the board ever fails to boot with the battery connected, add a 100 nF capacitor from GPIO 2 to GND or move the divider to another ADC pin (GPIO 0 to 4 are ADC1, but 0, 1, 3, 4, 5 are already used).
+
+## 14. What is new in 1.2.0 (nothing removed, nothing renamed)
+
+Pages on the home screen (Button 1 click = next page, double = menu, triple = mute; Button 2 = page action):
+
+| Page | Content | Button 2 |
+|---|---|---|
+| 1 Eyes | moods, idle look-around, yawn after 90 s idle | poke / double = key lock |
+| 2 Clock | big HH:MM, date, battery % and voltage, BLE icon | 12/24 h |
+| 3 Pomodoro | 25 min, progress bar | click start/pause, double reset (Top touch also start/pause) |
+| 4 Notes | `.txt` files from LittleFS, 20 columns x 5 rows | click next, double previous (Left/Right touch scroll) |
+
+Gestures on the eyes page: double tap Top = wink, hold Top 2.5 s = purr (happy), Left + Right together = tickle/dizzy.
+
+Power: battery averaged over 8 s, exact voltage in STATUS. Dim and sleep after 2 minutes, instant wake. Below 3.30 V for 10 s the pet shows "BATTERY EMPTY" and goes into deep sleep (OLED off, wake with Button 1 or 2).
+
+New commands:
+
+| Command | Reply | Notes |
+|---|---|---|
+| `FILE:BEGIN:<name>:<size>` | `OK:FILE_BEGIN` | name `[A-Za-z0-9_.-]`, max 24. `*.txt` 1-4096 B, `boot.bin` exactly 1024 B, `anim.bin` multiple of 1024, max 32768 |
+| `FILE:DATA:<hex>` | `OK:FILE_DATA:<got>` | up to 48 bytes (96 hex chars), send the next one only after the reply |
+| `FILE:END:<crc32 hex>` | `OK:FILE_END:<name>` | zlib CRC32; written to `/up.tmp`, checked, renamed. 6 KB always stay free |
+| `FILE:ABORT` | `OK:FILE_ABORT` | also on disconnect and after 15 s idle |
+| `ANIM:PLAY[:fps]` / `ANIM:STOP` | `OK:ANIM_...` | plays `/anim.bin` (fps 1-25); any key or touch stops it |
+| `SCHED:SLEEP:<HH:MM\|OFF>` / `SCHED:WAKE:<HH:MM\|OFF>` | `OK:SCHED_...` | saved on the pet; runs only after the clock was synced |
+| `GET_SCHED` | `OK:GET_SCHED:22:30\|05:30` | `--` = off |
+| `NOTIF:<W\|T\|C\|N>:<sender>` | `OK:NOTIF` or `OK:NOTIF:SKIP` | 5 s banner with icon (W WhatsApp, T Telegram, C call, N other) |
+
+Errors for FILE: `BAD_ARG`, `NO_SPACE`, `SIZE`, `CRC`, `TOO_BIG`, `BUSY_STREAM`, `BUSY_OTA`, `NO_FS`, `NO_FILE`, `FAIL`.
+`/boot.bin` is shown for about 1.2 s at power on. Wi-Fi credentials are still never stored; only the two schedule times use Preferences.

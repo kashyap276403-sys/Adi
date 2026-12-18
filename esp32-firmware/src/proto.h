@@ -655,6 +655,45 @@ static void publishStatus() {
 // ---------- Command parser ----------
 static bool busyFlash() { return otaActive() || cleanActive || wifiOtaUploading; }
 
+
+// ---------- file upload to LittleFS (notes, boot.bin, anim.bin) ----------
+// FILE:BEGIN:<name>:<size>  then FILE:DATA:<hex> (up to 48 bytes each), FILE:END:<crc32 hex>, FILE:ABORT
+// The app waits for the OK of every command (the command queue is only 8 deep).
+static File upFile;
+static bool upOpen = false;
+static char upName[32] = "";
+static uint32_t upSize = 0, upGot = 0, upCrc = 0xFFFFFFFFUL, upLast = 0;
+#define UP_TMP "/up.tmp"
+
+static void upAbort() {
+  if (upOpen) {
+    upFile.close();
+    LittleFS.remove(UP_TMP);
+  }
+  upOpen = false;
+}
+
+static bool upNameOk(const char* n, uint32_t size) {
+  size_t L = strlen(n);
+  if (L < 1 || L > 24) return false;
+  for (size_t i = 0; i < L; i++) {
+    char c = n[i];
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.')) return false;
+  }
+  if (n[0] == '.') return false;
+  if (strcasecmp(n, "boot.bin") == 0) return size == 1024;
+  if (strcasecmp(n, "anim.bin") == 0) return size >= 1024 && size <= 32768 && size % 1024 == 0;
+  if (L > 4 && strcasecmp(n + L - 4, ".txt") == 0) return size >= 1 && size <= 4096;
+  return false;
+}
+
+static int hexVal(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
 static void execCommand(char* s) {
   size_t L = strlen(s);
   while (L && (s[L - 1] == '\r' || s[L - 1] == '\n')) s[--L] = 0;
@@ -855,6 +894,158 @@ static void execCommand(char* s) {
     statusDirty = true;
     return;
   }
+  // ----- 1.2.0 -----
+  if (startsCI(s, "FILE:")) {
+    const char* a = s + 5;
+    if (G.streaming) return respErr("FILE", "BUSY_STREAM");
+    if (busyFlash()) return respErr("FILE", "BUSY_OTA");
+    if (LittleFS.totalBytes() == 0) return respErr("FILE", "NO_FS");
+    if (startsCI(a, "BEGIN:")) {
+      upAbort();
+      char name[32];
+      const char* p = a + 6;
+      const char* colon = strchr(p, ':');
+      if (!colon || colon - p >= (int)sizeof(name)) return respErr("FILE_BEGIN", "BAD_ARG");
+      memcpy(name, p, colon - p);
+      name[colon - p] = '\0';
+      uint32_t size = (uint32_t)strtoul(colon + 1, nullptr, 10);
+      if (!upNameOk(name, size)) return respErr("FILE_BEGIN", "BAD_ARG");
+      char path[40];
+      snprintf(path, sizeof(path), "/%s", name);
+      size_t have = 0;
+      if (LittleFS.exists(path)) {
+        File o = LittleFS.open(path, "r");
+        if (o) have = o.size();
+      }
+      size_t free_ = LittleFS.totalBytes() - LittleFS.usedBytes() + have;
+      if (free_ < (size_t)size + 6144) return respErr("FILE_BEGIN", "NO_SPACE");   // keep some room for the system
+      upFile = LittleFS.open(UP_TMP, "w");
+      if (!upFile) return respErr("FILE_BEGIN", "FAIL");
+      upOpen = true;
+      strncpy(upName, name, sizeof(upName) - 1);
+      upName[sizeof(upName) - 1] = '\0';
+      upSize = size;
+      upGot = 0;
+      upCrc = 0xFFFFFFFFUL;
+      upLast = now;
+      respOk("FILE_BEGIN");
+      return;
+    }
+    if (startsCI(a, "DATA:")) {
+      if (!upOpen) return respErr("FILE_DATA", "NO_FILE");
+      const char* h = a + 5;
+      size_t hl = strlen(h);
+      if (hl == 0 || (hl & 1) || hl > 96) return respErr("FILE_DATA", "BAD_ARG");
+      uint8_t buf[48];
+      size_t n = hl / 2;
+      for (size_t i = 0; i < n; i++) {
+        int hi = hexVal(h[2 * i]), lo = hexVal(h[2 * i + 1]);
+        if (hi < 0 || lo < 0) return respErr("FILE_DATA", "BAD_ARG");
+        buf[i] = (uint8_t)(hi * 16 + lo);
+      }
+      if (upGot + n > upSize) {
+        upAbort();
+        return respErr("FILE_DATA", "TOO_BIG");
+      }
+      if (upFile.write(buf, n) != n) {
+        upAbort();
+        return respErr("FILE_DATA", "FAIL");
+      }
+      upCrc = crc32Update(upCrc, buf, n);
+      upGot += n;
+      upLast = now;
+      char b[12];
+      snprintf(b, sizeof(b), "%u", (unsigned)upGot);
+      respOk("FILE_DATA", b);
+      return;
+    }
+    if (startsCI(a, "END:")) {
+      if (!upOpen) return respErr("FILE_END", "NO_FILE");
+      uint32_t exp = (uint32_t)strtoul(a + 4, nullptr, 16);
+      upFile.close();
+      upOpen = false;
+      if (upGot != upSize) {
+        LittleFS.remove(UP_TMP);
+        return respErr("FILE_END", "SIZE");
+      }
+      if ((upCrc ^ 0xFFFFFFFFUL) != exp) {
+        LittleFS.remove(UP_TMP);
+        return respErr("FILE_END", "CRC");
+      }
+      char path[40];
+      snprintf(path, sizeof(path), "/%s", upName);
+      LittleFS.remove(path);
+      if (!LittleFS.rename(UP_TMP, path)) {
+        LittleFS.remove(UP_TMP);
+        return respErr("FILE_END", "FAIL");
+      }
+      G.notesDirty = true;
+      statusDirty = true;
+      respOk("FILE_END", upName);
+      return;
+    }
+    if (eqCI(a, "ABORT")) {
+      upAbort();
+      respOk("FILE_ABORT");
+      return;
+    }
+    return respErr("FILE", "BAD_ARG");
+  }
+  if (startsCI(s, "ANIM:")) {
+    const char* a = s + 5;
+    if (startsCI(a, "PLAY")) {
+      if (G.streaming) return respErr("ANIM", "BUSY_STREAM");
+      long fps = (a[4] == ':') ? strtol(a + 5, nullptr, 10) : 10;
+      if (fps < 1 || fps > 25) return respErr("ANIM", "BAD_ARG");
+      G.animFps = (uint8_t)fps;
+      G.animReq = 1;
+      respOk("ANIM", "PLAY");
+    } else if (eqCI(a, "STOP")) {
+      G.animReq = 2;
+      respOk("ANIM", "STOP");
+    } else return respErr("ANIM", "BAD_ARG");
+    return;
+  }
+  if (startsCI(s, "SCHED:")) {
+    const char* a = s + 6;
+    bool isSleep = startsCI(a, "SLEEP:");
+    bool isWake = startsCI(a, "WAKE:");
+    if (!isSleep && !isWake) return respErr("SCHED", "BAD_ARG");
+    const char* v = a + (isSleep ? 6 : 5);
+    int16_t m = -1;
+    if (!eqCI(v, "OFF")) {
+      int hh, mm;
+      if (sscanf(v, "%d:%d", &hh, &mm) != 2 || hh < 0 || hh > 23 || mm < 0 || mm > 59) return respErr("SCHED", "BAD_ARG");
+      m = (int16_t)(hh * 60 + mm);
+    }
+    if (isSleep) G.schedSleepMin = m;
+    else G.schedWakeMin = m;
+    schedSave();
+    respOk("SCHED", v);
+    return;
+  }
+  if (eqCI(s, "GET_SCHED")) {
+    char b[24], x[8], y[8];
+    if (G.schedSleepMin < 0) strcpy(x, "--");
+    else snprintf(x, sizeof(x), "%02d:%02d", G.schedSleepMin / 60, G.schedSleepMin % 60);
+    if (G.schedWakeMin < 0) strcpy(y, "--");
+    else snprintf(y, sizeof(y), "%02d:%02d", G.schedWakeMin / 60, G.schedWakeMin % 60);
+    snprintf(b, sizeof(b), "%s|%s", x, y);
+    respOk("GET_SCHED", b);
+    return;
+  }
+  if (startsCI(s, "NOTIF:")) {   // NOTIF:<W|T|C|N>:<sender>  five second banner
+    char icon = (char)toupper((unsigned char)s[6]);
+    if (s[7] != ':' || !strchr("WTCN", icon) || icon == '\0') return respErr("NOTIF", "BAD_ARG");
+    if (G.screenOff || G.streaming || G.alarmRinging || G.bleOta || G.animActive) return respOk("NOTIF", "SKIP");
+    sanitizeText(G.notifTitle, sizeof(G.notifTitle), s + 8);
+    G.notifIcon = icon;
+    G.notifUntil = now + 5000UL;
+    wakeUp();
+    fxNotify(80);
+    respOk("NOTIF");
+    return;
+  }
   respErr("CMD", "UNKNOWN");
 }
 
@@ -865,11 +1056,13 @@ class AppServerCb : public NimBLEServerCallbacks {
     bleMtu = 23;
     authed = false;
     bleConnected = true;
+    G.bleLink = true;
     s->updateConnParams(d->conn_handle, 12, 24, 0, 300);   // 15-30 ms interval for OTA and stream throughput
   }
   void onDisconnect(NimBLEServer* s) override {
     (void)s;
     bleConnected = false;
+    G.bleLink = false;
     authed = false;
     evtDisc = true;
   }
@@ -993,8 +1186,10 @@ static void protoLoop() {
     evtDisc = false;
     if (G.streaming) streamStop("DISCONNECT");
     if (otaActive()) otaAbort(0, false);
+    upAbort();
     NimBLEDevice::startAdvertising();   // no-op while already advertising
   }
+  if (upOpen && now - upLast > 15000UL) upAbort();   // upload went quiet
 
   CmdSlot c;
   while (cmdPop(c)) {

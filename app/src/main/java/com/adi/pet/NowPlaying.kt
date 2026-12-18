@@ -1,5 +1,6 @@
 package com.adi.pet
 
+import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
@@ -13,7 +14,9 @@ import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationManagerCompat
 import kotlin.math.PI
 import kotlin.math.max
@@ -51,6 +54,33 @@ class NowPlayingService : NotificationListenerService() {
     private var controllers: List<MediaController> = emptyList()
     private val callbacks = HashMap<MediaController, MediaController.Callback>()
     private val component by lazy { ComponentName(this, NowPlayingService::class.java) }
+
+    private var lastKey = ""
+    private var lastKeyAt = 0L
+    private var lastAnyAt = 0L
+
+    // ---- notification mirroring: sender name only, never the message text ----
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        sbn ?: return
+        val app = application as EchoApp
+        val p = app.prefs
+        if (!p.getBoolean("nm", false) || sbn.packageName == packageName) return
+        val n = sbn.notification ?: return
+        if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        val icon = NotifMirror.classify(
+            sbn.packageName, n.category,
+            p.getBoolean("nm_wa", true), p.getBoolean("nm_tg", true), p.getBoolean("nm_call", true), p.getBoolean("nm_oth", false)
+        ) ?: return
+        val title = n.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+        val key = sbn.packageName + "|" + title
+        val now = SystemClock.elapsedRealtime()
+        if ((key == lastKey && now - lastKeyAt < 6000) || now - lastAnyAt < 1500) return   // repeats and bursts
+        lastKey = key
+        lastKeyAt = now
+        lastAnyAt = now
+        val fallback = when (icon) { 'C' -> "Call"; 'W' -> "WhatsApp"; 'T' -> "Telegram"; else -> "New message" }
+        app.sendIfReady("NOTIF:$icon:" + NoteText.banner(title, fallback))
+    }
 
     private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { list ->
         attach(list ?: emptyList())
@@ -201,5 +231,24 @@ class NowPlayingRenderer {
         bmp.getPixels(px, 0, Proto.W, 0, 0, Proto.W, Proto.H)
         for (i in px.indices) lit[i] = Color.red(px[i]) > 127
         return Proto.packFrame(lit)
+    }
+}
+
+/** Which notifications go to the pet. Pure logic, unit tested. */
+object NotifMirror {
+    private val WHATSAPP = setOf("com.whatsapp", "com.whatsapp.w4b")
+    private val TELEGRAM = setOf("org.telegram.messenger", "org.telegram.messenger.web", "org.telegram.plus", "org.thunderdog.challegram")
+    private val CALLS = setOf(
+        "com.google.android.dialer", "com.android.dialer", "com.samsung.android.dialer", "com.samsung.android.incallui",
+        "com.android.incallui", "com.android.server.telecom", "com.oneplus.dialer", "com.miui.voip"
+    )
+
+    /** 'W' WhatsApp, 'T' Telegram, 'C' call, 'N' other messaging app, null = do not forward. */
+    fun classify(pkg: String, category: String?, wa: Boolean, tg: Boolean, call: Boolean, other: Boolean): Char? = when {
+        pkg in WHATSAPP -> if (wa) 'W' else null
+        pkg in TELEGRAM -> if (tg) 'T' else null
+        pkg in CALLS || category == "call" -> if (call) 'C' else null
+        category == "msg" -> if (other) 'N' else null
+        else -> null
     }
 }

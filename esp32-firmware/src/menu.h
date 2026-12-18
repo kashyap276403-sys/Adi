@@ -67,6 +67,7 @@ static inline void serviceClocks() {
       G.timerRunning = false;
       G.timerLeftMs = G.timerPresetMs;
       screen = SCR_HOME;
+      G.homePage = 0;   // show the celebration on the eyes page
       wakeUp();
       G.timerDoneMin = (uint16_t)(G.timerPresetMs / 60000UL);   // protoLoop sends EVT:TIMER_DONE
       G.celebrateUntil = now + 7000UL;
@@ -213,12 +214,48 @@ static inline void listView(Adafruit_SSD1306& d, const char* const* items, int c
   }
 }
 
+#include "pages.h"
+
+// BTN2 on the home pages: the action depends on the page
+static inline void pageSelect(uint8_t clicks) {
+  wakeUp();
+  switch (G.homePage) {
+    case 0:
+      if (clicks == 1) {
+        static const Mood reactions[] = {MOOD_HAPPY, MOOD_WINK, MOOD_SURPRISED, MOOD_WHISTLE};
+        setMood(reactions[random(4)], 1800);
+      } else {
+        G.keyLock = !G.keyLock;
+        showPopup(G.keyLock ? "KEYS LOCKED" : "KEYS UNLOCKED");
+      }
+      break;
+    case 1:
+      G.use24h = !G.use24h;
+      showPopup(G.use24h ? "24 HOUR CLOCK" : "12 HOUR CLOCK");
+      break;
+    case 2:
+      if (clicks == 1) {
+        if (G.timerRunning) timerPause();
+        else if (G.timerLeftMs == G.timerPresetMs && G.timerPresetMs != POMODORO_MIN * 60000UL) timerStart(POMODORO_MIN);
+        else timerStart();
+      } else {
+        G.timerPresetMs = POMODORO_MIN * 60000UL;
+        timerReset();
+        showPopup("POMODORO RESET");
+      }
+      break;
+    default:
+      notesScroll(clicks == 1);
+      break;
+  }
+}
+
 static inline void drawScreen(Adafruit_SSD1306& d) {
   char buf[32];
   uint32_t now = millis();
   switch (screen) {
     case SCR_HOME:
-      drawHome(d);
+      drawHomePage(d);
       return;
     case SCR_MENU:
       title(d, "ECHO MENU");
@@ -336,6 +373,7 @@ static inline void drawScreen(Adafruit_SSD1306& d) {
       break;
   }
   drawPopup(d);
+  drawNotif(d);
 }
 
 static inline void drawAlarmAlert(Adafruit_SSD1306& d) {

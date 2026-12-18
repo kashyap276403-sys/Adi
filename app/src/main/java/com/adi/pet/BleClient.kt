@@ -36,14 +36,15 @@ class BleClient(private val ctx: Context) {
     enum class State { IDLE, SCANNING, BONDING, CONNECTING, READY, AUTHED }
 
     interface Listener {
-        fun onState(s: State, msg: String)
-        fun onScanResult(d: BluetoothDevice, rssi: Int)
-        fun onCmd(text: String)
-        fun onStatus(json: String)
-        fun onStorage(json: String)
-        fun onOta(m: OtaMsg)
-        fun onWriteDone(tag: String)
-        fun onLog(s: String)
+        fun onState(s: State, msg: String) {}
+        fun onScanResult(d: BluetoothDevice, rssi: Int) {}
+        fun onCmd(text: String) {}
+        fun onStatus(json: String) {}
+        fun onStorage(json: String) {}
+        fun onOta(m: OtaMsg) {}
+        fun onWriteDone(tag: String) {}
+        fun onLog(s: String) {}
+        fun onRssi(rssi: Int) {}
     }
 
     var listener: Listener? = null
@@ -219,9 +220,35 @@ class BleClient(private val ctx: Context) {
         false
     }
 
-    private fun openGatt(dev: BluetoothDevice) {
-        setState(State.CONNECTING, "Connecting...")
-        gatt = dev.connectGatt(ctx, false, cb, BluetoothDevice.TRANSPORT_LE)
+    /**
+     * auto = true asks Android to keep a pending connection and link up the moment ECHO is in range
+     * (low power, no scanning from the app). Only for devices that are already paired.
+     */
+    private fun openGatt(dev: BluetoothDevice, auto: Boolean = false) {
+        setState(State.CONNECTING, if (auto) "Waiting for ECHO (in range)..." else "Connecting...")
+        gatt = dev.connectGatt(ctx, auto, cb, BluetoothDevice.TRANSPORT_LE)
+    }
+
+    /** Silent reconnect to a known, paired device. */
+    fun connectBackground(dev: BluetoothDevice, appSecret: String) {
+        if (dev.bondState != BluetoothDevice.BOND_BONDED) {
+            connect(dev, appSecret)
+            return
+        }
+        secret = appSecret
+        lastDev = dev
+        userDisc = false
+        noRetry = false
+        retry = 0
+        h.removeCallbacks(retryRun)
+        close()
+        openGatt(dev, true)
+    }
+
+    val userDisconnected: Boolean get() = userDisc
+
+    fun readRssi() {
+        enqueue("rssi") { gatt?.readRemoteRssi() ?: false }
     }
 
     fun disconnect() {
@@ -277,6 +304,11 @@ class BleClient(private val ctx: Context) {
                         setState(State.CONNECTING, "Link lost, reconnecting ($retry/5)...")
                         h.removeCallbacks(retryRun)
                         h.postDelayed(retryRun, if (retry == 1) 150L else 600L * retry)
+                    } else if (!userDisc && !noRetry && lastDev != null && lastDev?.bondState == BluetoothDevice.BOND_BONDED) {
+                        // out of range for a while: let Android wait for ECHO and connect on its own
+                        setState(State.CONNECTING, "Waiting for ECHO (in range)...")
+                        h.removeCallbacks(retryRun)
+                        h.postDelayed({ lastDev?.let { if (!userDisc) openGatt(it, true) } }, 1500)
                     } else {
                         setState(State.IDLE, "Disconnected")
                     }
@@ -293,6 +325,13 @@ class BleClient(private val ctx: Context) {
                     return@post
                 }
                 setup(g)
+            }
+        }
+
+        override fun onReadRemoteRssi(g: BluetoothGatt, rssi: Int, status: Int) {
+            h.post {
+                if (g == gatt && status == BluetoothGatt.GATT_SUCCESS) listener?.onRssi(rssi)
+                opDone()
             }
         }
 

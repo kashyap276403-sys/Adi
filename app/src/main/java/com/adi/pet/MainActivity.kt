@@ -3,6 +3,7 @@ package com.adi.pet
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.TimePickerDialog
 import android.bluetooth.BluetoothDevice
 import android.content.Intent
 import android.content.SharedPreferences
@@ -38,6 +39,7 @@ class MainActivity : Activity(), BleClient.Listener {
     private companion object {
         const val REQ_ANIM = 43
         const val REQ_VIDEO = 44
+        const val REQ_GIF = 45
     }
 
     private lateinit var ble: BleClient
@@ -92,7 +94,16 @@ class MainActivity : Activity(), BleClient.Listener {
     private var rowsMsb = true
     private var invertFrames = false
     private var ditherVideo = true
-    private var converter: VideoConverter? = null
+    private var converter: Cancelable? = null
+    private var uploader: FileUploader? = null
+    private lateinit var bgBtn: TextView
+    private lateinit var routineInfo: TextView
+    private lateinit var nmInfo: TextView
+    private lateinit var nmBtns: Map<String, TextView>
+    private lateinit var noteName: EditText
+    private lateinit var noteText: EditText
+    private lateinit var noteBar: ProgressBar
+    private lateinit var noteStatus: TextView
     private var liveTyping = false
     private var npOn = false
     private var pendingNp = false
@@ -122,8 +133,9 @@ class MainActivity : Activity(), BleClient.Listener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences("adi", MODE_PRIVATE)
-        ble = BleClient(this)
-        ble.listener = this
+        val echo = application as EchoApp      // one BLE link for the whole app, it outlives this screen
+        ble = echo.ble
+        echo.mux.add(this)
         window.statusBarColor = BG
         window.navigationBarColor = BG
 
@@ -176,29 +188,30 @@ class MainActivity : Activity(), BleClient.Listener {
         showPage(0)
         renderStatus()
         NowPlaying.onChange = { updateNpUi() }
+        if (ble.state != BleClient.State.IDLE) {   // the background link is already up: show it right away
+            onState(ble.state, if (ble.state == BleClient.State.AUTHED) "Connected" else "Connecting...")
+            if (ble.state == BleClient.State.AUTHED) ble.command("GET_STATUS")
+        }
     }
 
     override fun onResume() {
         super.onResume()
         updateNpUi()                 // the user may just have allowed notification access
+        updateNmUi()
+        if (prefs.getBoolean("bg", true) && hasPermissions()) EchoService.start(this)
         // open the app and it links by itself: no scan, straight to the last pet
         h.postDelayed({ autoConnect() }, 250)
     }
 
     private fun autoConnect() {
-        if (ble.state != BleClient.State.IDLE) return
-        if (!hasPermissions() || !ble.isBluetoothOn()) return
-        if (!prefs.getBoolean("auto", true)) return
-        val addr = prefs.getString("last", null) ?: return
-        val d = ble.deviceFor(addr) ?: return
-        connectTo(d)
+        (application as EchoApp).ensureConnected()
     }
 
     override fun onDestroy() {
         converter?.cancelled = true
         NowPlaying.onChange = null
-        ble.listener = null
-        ble.disconnect()
+        (application as EchoApp).mux.remove(this)
+        if (!prefs.getBoolean("bg", true)) ble.disconnect()   // with the background link on, ECHO stays connected
         super.onDestroy()
     }
 
@@ -284,12 +297,32 @@ class MainActivity : Activity(), BleClient.Listener {
             btn("Reconnect last") { reconnectLast() },
             btn("Forget pairing", DANGER_BG) { forgetLast() }
         ))
+        bgBtn = btn("") { toggleBg() }
+        updateBgUi()
+        v.addView(bgBtn, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(4) })
+        v.addView(label("Keeps ECHO linked while the app is closed (one quiet notification). When the pet comes back in range it reconnects by itself and sets its clock.", 12f, DIM))
         deviceBox = vbox()
         v.addView(deviceBox)
         v.addView(section("Log"))
         logText = label("", 11f, DIM, mono = true)
         v.addView(card(logText))
         return v
+    }
+
+    private fun updateBgUi() {
+        bgBtn.text = if (prefs.getBoolean("bg", true)) "Background link: ON (tap to turn off)" else "Background link: OFF (tap to turn on)"
+    }
+
+    private fun toggleBg() {
+        val on = !prefs.getBoolean("bg", true)
+        prefs.edit().putBoolean("bg", on).apply()
+        if (on) {
+            if (hasPermissions()) EchoService.start(this) else requestPermissions(permissionsNeeded(), 1)
+            autoConnect()
+        } else {
+            EchoService.stop(this)
+        }
+        updateBgUi()
     }
 
     private fun permissionsNeeded(): Array<String> =
@@ -389,12 +422,77 @@ class MainActivity : Activity(), BleClient.Listener {
             val tz = TimeZone.getDefault().getOffset(now) / 60000
             cmd("TIME:${now / 1000}:$tz")
         })
+
+        v.addView(section("Routine"))
+        v.addView(label("The pet follows this by itself: screen off and asleep at night, happy wake-up in the morning. It needs its clock, which is set on every connect.", 12f, DIM))
+        routineInfo = label("", 13f, TXT, mono = true)
+        v.addView(card(routineInfo), LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) })
+        v.addView(hbox(btn("Night sleep time", ACCENT_BG) { pickRoutine(true) }, btn("Morning wake time", ACCENT_BG) { pickRoutine(false) }))
+        v.addView(hbox(btn("Sleep off") { setRoutine(true, "") }, btn("Wake off") { setRoutine(false, "") }))
+        updateRoutineUi()
+
+        v.addView(section("Notifications to the pet"))
+        v.addView(label("Shows who wrote or called as a 5 second banner on the pet. Only the sender name is sent, never the message text. The pet skips banners while its screen is off.", 12f, DIM))
+        nmInfo = label("", 12f, TXT)
+        v.addView(card(nmInfo), LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) })
+        val nm = LinkedHashMap<String, TextView>()
+        nm["nm"] = btn("") { toggleNm("nm", false) }
+        nm["nm_wa"] = btn("") { toggleNm("nm_wa", true) }
+        nm["nm_tg"] = btn("") { toggleNm("nm_tg", true) }
+        nm["nm_call"] = btn("") { toggleNm("nm_call", true) }
+        nm["nm_oth"] = btn("") { toggleNm("nm_oth", false) }
+        nmBtns = nm
+        v.addView(nm["nm"], LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(4) })
+        v.addView(hbox(nm["nm_wa"]!!, nm["nm_tg"]!!))
+        v.addView(hbox(nm["nm_call"]!!, nm["nm_oth"]!!))
+        v.addView(hbox(btn("Allow notification access", ACCENT_BG) { openListenerSettings() }, btn("Send test banner") { cmd("NOTIF:W:Test sender") }))
+        updateNmUi()
         return v
+    }
+
+    // ----- routine scheduler (the schedule lives on the pet, the phone only sets it)
+    private fun updateRoutineUi() {
+        val s = prefs.getString("sch_sleep", "") ?: ""
+        val w = prefs.getString("sch_wake", "") ?: ""
+        routineInfo.text = "Night sleep   ${if (s.isEmpty()) "off" else s}\nMorning wake  ${if (w.isEmpty()) "off" else w}"
+    }
+
+    private fun pickRoutine(isSleep: Boolean) {
+        val cur = prefs.getString(if (isSleep) "sch_sleep" else "sch_wake", "") ?: ""
+        val def = if (cur.length == 5) cur else if (isSleep) "22:30" else "05:30"
+        TimePickerDialog(this, android.R.style.Theme_Material_Dialog_Alert, { _, h, m ->
+            setRoutine(isSleep, String.format("%02d:%02d", h, m))
+        }, def.substring(0, 2).toInt(), def.substring(3, 5).toInt(), true).show()
+    }
+
+    private fun setRoutine(isSleep: Boolean, hhmm: String) {
+        prefs.edit().putString(if (isSleep) "sch_sleep" else "sch_wake", hhmm).apply()
+        updateRoutineUi()
+        if (ble.state == BleClient.State.AUTHED) ble.command("SCHED:${if (isSleep) "SLEEP" else "WAKE"}:${hhmm.ifEmpty { "OFF" }}")
+        else toast("Saved. It is sent to the pet the next time you connect.")
+    }
+
+    // ----- notification mirroring settings
+    private fun toggleNm(key: String, def: Boolean) {
+        prefs.edit().putBoolean(key, !prefs.getBoolean(key, def)).apply()
+        updateNmUi()
+        if (key == "nm" && prefs.getBoolean("nm", false) && !NowPlaying.isEnabled(this)) openListenerSettings()
+    }
+
+    private fun updateNmUi() {
+        if (!::nmBtns.isInitialized) return
+        fun on(k: String, d: Boolean) = if (prefs.getBoolean(k, d)) "on" else "off"
+        nmBtns["nm"]?.text = "Mirror notifications: " + on("nm", false)
+        nmBtns["nm_wa"]?.text = "WhatsApp: " + on("nm_wa", true)
+        nmBtns["nm_tg"]?.text = "Telegram: " + on("nm_tg", true)
+        nmBtns["nm_call"]?.text = "Calls: " + on("nm_call", true)
+        nmBtns["nm_oth"]?.text = "Other chats: " + on("nm_oth", false)
+        nmInfo.text = if (NowPlaying.isEnabled(this)) "Notification access: allowed" else "Notification access: NOT allowed yet. Tap the button below and switch ECHO OS on."
     }
 
     private fun renderStatus() {
         val s = status
-        statusText.text = if (s == null) "Not connected" else s.summary()
+        statusText.text = if (s == null) "Not connected" else s.summary((application as EchoApp).rssi)
     }
 
     // ------------------------------------------------------------------ Stream tab
@@ -463,6 +561,8 @@ class MainActivity : Activity(), BleClient.Listener {
         v.addView(vidBar)
         vidText = label("", 12f, DIM)
         v.addView(vidText)
+        v.addView(label("Or a GIF / picture: an animated GIF becomes frames at the speed set below, a still picture becomes one frame.", 12f, DIM))
+        v.addView(btn("Choose GIF / picture", ACCENT_BG) { pickFile(REQ_GIF, "image/*") })
         v.addView(btn("Cancel conversion", DANGER_BG) { converter?.cancelled = true })
 
         v.addView(section("Player"))
@@ -618,7 +718,7 @@ class MainActivity : Activity(), BleClient.Listener {
 
     /** Screen stays on while streaming, converting a video or running an update. */
     private fun updateKeepOn() {
-        val on = streaming || converter != null || ota?.isRunning == true
+        val on = streaming || converter != null || ota?.isRunning == true || uploader?.running == true
         if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
@@ -724,6 +824,42 @@ class MainActivity : Activity(), BleClient.Listener {
                     playing = false
                     frameDirty = true
                     fpsBar.progress = fps - 10          // plays at the speed it was converted for
+                    vidBar.progress = 100
+                    vidText.text = "${fr.size} frames at $fps fps" + (if (note != null) "\n$note" else "")
+                    updatePlayUi(true)
+                }
+            })
+        converter = c
+        updateKeepOn()
+        c.start()
+    }
+
+    private fun startGif(uri: Uri) {
+        if (converter != null) { toast("A file is already being converted"); return }
+        val name = displayName(uri)
+        val fps = playFps
+        vidBar.progress = 0
+        vidText.text = "Opening $name ..."
+        val c = GifConverter(this, uri, fps, ditherVideo,
+            { done, total ->
+                vidBar.progress = if (total > 0) done * 100 / total else 0
+                vidText.text = "Converting $done / $total frames"
+            },
+            { fr, note, err ->
+                converter = null
+                updateKeepOn()
+                if (err != null) {
+                    vidText.text = err
+                    toast(err)
+                } else {
+                    frames = fr
+                    loadedSrc = Src.VIDEO
+                    src = Src.VIDEO
+                    playName = name
+                    frameIdx = 0
+                    playing = false
+                    frameDirty = true
+                    fpsBar.progress = fps - 10
                     vidBar.progress = 100
                     vidText.text = "${fr.size} frames at $fps fps" + (if (note != null) "\n$note" else "")
                     updatePlayUi(true)
@@ -861,11 +997,82 @@ class MainActivity : Activity(), BleClient.Listener {
         v.addView(section("Files on the pet"))
         storageFiles = vbox()
         v.addView(storageFiles)
+        v.addView(section("Notes for the pet"))
+        v.addView(label("Flashcards and formulas as a .txt file (English letters, max 4 KB, about 8 files show up). On the pet press the left button until the NOTES page, the right button scrolls.", 12f, DIM))
+        noteName = edit("File name", "note1.txt")
+        v.addView(noteName, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+        noteText = edit("Type or paste your note", "")
+        noteText.isSingleLine = false
+        noteText.minLines = 5
+        noteText.gravity = Gravity.TOP
+        noteText.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        v.addView(noteText, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) })
+        noteBar = progress()
+        v.addView(noteBar)
+        noteStatus = label("", 12f, DIM)
+        v.addView(noteStatus)
+        v.addView(btn("Upload note to the pet", ACCENT_BG) { uploadNote() })
+
+        v.addView(section("Boot logo and animation"))
+        v.addView(label("The boot logo shows when the pet starts. The animation is a short loop (up to 32 frames) that plays on demand and stops with any touch or button.", 12f, DIM))
+        v.addView(btn("Pad drawing as boot logo") { uploadAsset("boot.bin", Proto.packFrame(draw.px)) })
+        v.addView(btn("Loaded frames as pet animation") { uploadAnimation() })
+        v.addView(hbox(btn("Play animation on pet", ACCENT_BG) { cmd("ANIM:PLAY:$playFps") }, btn("Stop animation") { cmd("ANIM:STOP") }))
+
         v.addView(section("Old firmware slot"))
         v.addView(label("Erases the standby OTA slot to free flash. After this the pet cannot roll back to the previous firmware until the next update.", 12f, DIM))
         cleanBtn = btn("Clean old OTA slot", DANGER_BG) { confirmClean() }
         v.addView(cleanBtn, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
         return v
+    }
+
+    // ----- uploads to the pet's LittleFS
+    private fun uploadNote() {
+        if (!authed()) return
+        val text = noteText.text.toString()
+        if (text.isBlank()) { toast("Write something first"); return }
+        val bytes = NoteText.asciiBytes(text)
+        if (bytes.size > 4096) { toast("Too long: ${bytes.size} bytes, the limit is 4096"); return }
+        startUpload(NoteText.fileName(noteName.text.toString()), bytes)
+    }
+
+    private fun uploadAsset(name: String, data: ByteArray) {
+        if (!authed()) return
+        startUpload(name, data)
+    }
+
+    private fun uploadAnimation() {
+        if (!authed()) return
+        if (frames.isEmpty()) { toast("Load a ZIP, GIF or video in the Stream tab first"); return }
+        val n = minOf(frames.size, 32)
+        val out = java.io.ByteArrayOutputStream()
+        for (i in 0 until n) out.write(if (invertFrames) Anim.invert(frames[i]) else frames[i])
+        if (frames.size > n) toast("Only the first 32 frames fit, $n frames are sent")
+        startUpload("anim.bin", out.toByteArray())
+    }
+
+    private fun startUpload(name: String, data: ByteArray) {
+        if (uploader?.running == true) { toast("An upload is already running"); return }
+        if (streaming) { toast("Stop the live stream first"); return }
+        noteBar.progress = 0
+        noteStatus.text = "Uploading $name (${data.size} bytes) ..."
+        val u = FileUploader(ble, name, data,
+            { sent, total -> noteBar.progress = if (total > 0) sent * 100 / total else 0 },
+            { err ->
+                uploader = null
+                updateKeepOn()
+                if (err != null) {
+                    noteStatus.text = err
+                    toast(err)
+                } else {
+                    noteBar.progress = 100
+                    noteStatus.text = "Saved on the pet: $name (${data.size} bytes)"
+                    ble.command("GET_STORAGE")
+                }
+            })
+        uploader = u
+        updateKeepOn()
+        u.start()
     }
 
     private fun confirmClean() {
@@ -960,6 +1167,7 @@ class MainActivity : Activity(), BleClient.Listener {
         val picked = data?.data ?: return
         if (requestCode == REQ_ANIM) { loadAnim(picked); return }
         if (requestCode == REQ_VIDEO) { startVideo(picked); return }
+        if (requestCode == REQ_GIF) { startGif(picked); return }
         if (requestCode != 42) return
         val uri = picked
         try {
@@ -1016,9 +1224,7 @@ class MainActivity : Activity(), BleClient.Listener {
         barText.text = "● ${s.name.lowercase()}: $msg"
         barText.setTextColor(if (s == BleClient.State.AUTHED) ACCENT else DIM)
         if (s == BleClient.State.AUTHED) {
-            // the pet shows --:-- until it knows the time: send it right after login, no Wi-Fi needed
-            val now = System.currentTimeMillis()
-            ble.command("TIME:${now / 1000}:${TimeZone.getDefault().getOffset(now) / 60000}")
+            // the clock is set by EchoApp right after login, also when this screen is closed
             if (Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("askedNotif", false) &&
                 checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
             ) {
@@ -1045,8 +1251,11 @@ class MainActivity : Activity(), BleClient.Listener {
         )
     }
 
+    override fun onRssi(rssi: Int) = renderStatus()
+
     override fun onCmd(text: String) {
         addLog("< $text")
+        uploader?.onMessage(text)
         when {
             text.startsWith("OK:STREAM_START") -> startStreamLoop()
             text.startsWith("EVT:STREAM_STOP") -> {
