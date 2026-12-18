@@ -92,6 +92,7 @@ class MainActivity : Activity(), BleClient.Listener {
     private var playFps = 15
     private var lastAdv = 0L
     private var rowsMsb = true
+    private var pagesNative = false     // frames already in the pet's page layout (pictures), the rows/MSB switch must not touch them
     private var invertFrames = false
     private var ditherVideo = true
     private var converter: Cancelable? = null
@@ -791,12 +792,41 @@ class MainActivity : Activity(), BleClient.Listener {
         Thread {
             val res: AnimLoad = try {
                 val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (bytes == null) AnimLoad(name, emptyList(), "Could not open the file") else Anim.load(name, bytes)
+                if (bytes == null) AnimLoad(name, emptyList(), "Could not open the file") else {
+                    val r = Anim.load(name, bytes)
+                    if (r.error != null) zipPictures(name, bytes) ?: r else r
+                }
             } catch (t: Throwable) {
                 AnimLoad(name, emptyList(), "Could not read the file: ${t.message}")
             }
             h.post { applyAnim(res) }
         }.start()
+    }
+
+    /** A ZIP of pictures (png, jpg, bmp, webp): every picture becomes one 128x64 1-bit frame, in name order. Null if there are none. */
+    private fun zipPictures(name: String, zip: ByteArray): AnimLoad? {
+        val pics = Anim.imageEntries(zip)
+        if (pics.isEmpty()) return null
+        val frames = ArrayList<ByteArray>()
+        for ((_, b) in pics) {
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) continue
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= Proto.W * 2 && bounds.outHeight / (sample * 2) >= Proto.H * 2) sample *= 2
+            val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size, opts) ?: continue
+            val scale = minOf(Proto.W.toFloat() / bmp.width, Proto.H.toFloat() / bmp.height)
+            val w = maxOf(1, (bmp.width * scale).toInt())
+            val h = maxOf(1, (bmp.height * scale).toInt())
+            val scaled = android.graphics.Bitmap.createScaledBitmap(bmp, w, h, true)
+            frames.add(Frames.bitmapToPages(scaled, ditherVideo))
+            if (scaled !== bmp) scaled.recycle()
+            bmp.recycle()
+        }
+        if (frames.isEmpty()) return null
+        // these frames are already in the pet's page layout, so the "rows, MSB" switch must not touch them
+        return AnimLoad("$name (${frames.size} pictures)", frames, null, pageLayout = true)
     }
 
     private fun applyAnim(r: AnimLoad) {
@@ -806,6 +836,7 @@ class MainActivity : Activity(), BleClient.Listener {
             return
         }
         rawFrames = r.frames
+        pagesNative = r.pageLayout
         rebuildAnimFrames()
         loadedSrc = Src.ANIM
         src = Src.ANIM
@@ -818,7 +849,7 @@ class MainActivity : Activity(), BleClient.Listener {
     }
 
     private fun rebuildAnimFrames() {
-        frames = rawFrames.map { if (rowsMsb) Anim.rowMsbToPages(it) else it }
+        frames = rawFrames.map { if (rowsMsb && !pagesNative) Anim.rowMsbToPages(it) else it }
     }
 
     private fun toggleLayout() {
