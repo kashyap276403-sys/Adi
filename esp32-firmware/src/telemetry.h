@@ -127,6 +127,7 @@ static inline bool telOled(uint32_t now) {
 }
 
 static inline const char* telPageName() {
+  if (M.on) return "MUSIC";
   static const char* const N[] = {"EYES", "CLOCK", "POMO", "NOTES"};
   return N[G.homePage < 4 ? G.homePage : 0];
 }

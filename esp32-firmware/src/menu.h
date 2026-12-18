@@ -214,6 +214,7 @@ static inline void listView(Adafruit_SSD1306& d, const char* const* items, int c
   }
 }
 
+#include "music_mode.h"
 #include "pages.h"
 
 // BTN2 on the home pages: the action depends on the page

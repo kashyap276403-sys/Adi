@@ -190,6 +190,7 @@ static uint8_t asmSeq = 0, lastSeq = 0;
 static volatile uint32_t streamLastFrameAt = 0;
 
 static void streamStart(uint32_t now) {
+  musicStop();   // the live stream owns the screen
   asmActive = false;
   asmFill = 0;
   haveLastSeq = false;
@@ -889,6 +890,33 @@ static void execCommand(char* s) {
     respOk("TIME");
     return;
   }
+  if (startsCI(s, "MUS:")) {
+    const char* a = s + 4;
+    if (startsCI(a, "PLAY")) {
+      const char* t = a + 4;
+      if (*t == ':') t++;
+      else if (*t) return respErr("MUS", "BAD_ARG");
+      if (busyFlash() || upOpen) return respErr("MUS", "BUSY_OTA");
+      if (G.streaming) return respErr("MUS", "BUSY_STREAM");
+      if (G.screenOff || G.animActive) return respOk("MUS", "SKIP");   // do not wake a sleeping pet for a track change
+      musicPlay(t, now);
+      return respOk("MUS", "PLAY");
+    }
+    if (eqCI(a, "PAUSE")) {
+      if (!M.on) return respOk("MUS", "IDLE");
+      musicPause(now);
+      return respOk("MUS", "PAUSE");
+    }
+    if (eqCI(a, "STOP")) {
+      musicStop();
+      return respOk("MUS", "STOP");
+    }
+    if (startsCI(a, "BARS:")) {
+      if (M.on) musicBars(a + 5, now);
+      return;   // no reply: this one may come many times a second
+    }
+    return respErr("MUS", "BAD_ARG");
+  }
   if (startsCI(s, "MON:")) {
     const char* a = s + 4;
     if (eqCI(a, "ON")) {
@@ -1339,6 +1367,7 @@ static void protoLoop() {
     if (G.streaming) streamStop("DISCONNECT");
     if (otaActive()) otaAbort(0, false);
     upAbort();
+    musicStop();   // nobody is feeding the equalizer any more; the app sends MUS:PLAY again after it reconnects
     telLeaseUntil = 0;
     telPend = 0;
     NimBLEDevice::startAdvertising();   // no-op while already advertising

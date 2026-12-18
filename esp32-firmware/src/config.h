@@ -72,7 +72,7 @@
 #define APP_STRM_UUID     "a1d1c0de-0005-4e7b-9a30-5d3b0c9e1a00"   // write no response
 #define APP_OCTL_UUID     "a1d1c0de-0006-4e7b-9a30-5d3b0c9e1a00"   // write + notify
 #define APP_ODAT_UUID     "a1d1c0de-0007-4e7b-9a30-5d3b0c9e1a00"   // write no response
-#define FW_VERSION        "1.3.0"
+#define FW_VERSION        "1.4.0"
 #define BLE_PASSKEY       849273UL          // pairing passkey, same as ECHO_PIN_CODE
 #define APP_SECRET        ECHO_PIN_CODE     // app level AUTH:<secret>
 #define BAT_MIN_WIFI_PCT  10

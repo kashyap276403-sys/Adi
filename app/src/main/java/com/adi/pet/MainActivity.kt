@@ -98,6 +98,9 @@ class MainActivity : Activity(), BleClient.Listener {
     private var converter: Cancelable? = null
     private var uploader: FileUploader? = null
     private lateinit var monitor: DeviceMonitor
+    private lateinit var musicInfo: TextView
+    private lateinit var musicBtn: TextView
+    private val musicObs: () -> Unit = { updateMusicUi() }
     private var tel = Telemetry()
     private var resumed = false
     private var monWanted = false
@@ -205,6 +208,7 @@ class MainActivity : Activity(), BleClient.Listener {
         showPage(0)
         renderStatus()
         NowPlaying.onChange = { updateNpUi() }
+        NowPlaying.observers.add(musicObs)
         if (ble.state != BleClient.State.IDLE) {   // the background link is already up: show it right away
             onState(ble.state, if (ble.state == BleClient.State.AUTHED) "Connected" else "Connecting...")
             if (ble.state == BleClient.State.AUTHED) ble.command("GET_STATUS")
@@ -221,6 +225,7 @@ class MainActivity : Activity(), BleClient.Listener {
         super.onResume()
         resumed = true
         updateMon()
+        updateMusicUi()
         updateNpUi()                 // the user may just have allowed notification access
         updateNmUi()
         if (prefs.getBoolean("bg", true) && hasPermissions()) EchoService.start(this)
@@ -235,6 +240,7 @@ class MainActivity : Activity(), BleClient.Listener {
     override fun onDestroy() {
         converter?.cancelled = true
         NowPlaying.onChange = null
+        NowPlaying.observers.remove(musicObs)
         (application as EchoApp).mux.remove(this)
         if (!prefs.getBoolean("bg", true)) ble.disconnect()   // with the background link on, ECHO stays connected
         super.onDestroy()
@@ -405,6 +411,22 @@ class MainActivity : Activity(), BleClient.Listener {
         v.addView(section("Status"))
         statusText = label("Not connected", 13f, TXT, mono = true)
         v.addView(card(statusText).also { it.glow(ACCENT, 6) })
+
+        v.addView(section("Music sync (ECHO equalizer)"))
+        v.addView(label("ECHO shows the song and a bouncing equalizer while music plays. The bars move to a beat pattern, they are not the real spectrum of the song. On the pet: NEXT leaves music mode, SELECT plays or pauses the phone.", 12f, DIM))
+        musicInfo = label("", 13f, TXT, mono = true)
+        v.addView(card(musicInfo))
+        musicBtn = btn("Auto-sync: ON", ACCENT_BG) { toggleMusicSync() }
+        v.addView(hbox(musicBtn, btn("Notification access") { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }))
+        v.addView(hbox(
+            btn("Send now") { if ((application as EchoApp).musicSendNow()) updateMusicUi() else toast("Connect to ECHO first") },
+            btn("Pause / Resume") { if (!(application as EchoApp).musicPauseResume()) toast("Nothing to pause, or ECHO is not connected") }
+        ))
+        v.addView(btn("Stop music mode", DANGER_BG) {
+            val app = application as EchoApp
+            if (app.ble.state == BleClient.State.AUTHED) app.musicStopMode() else toast("Connect to ECHO first")
+            updateMusicUi()
+        })
 
         v.addView(section("Device monitor"))
         monitor = DeviceMonitor(
@@ -1314,6 +1336,30 @@ class MainActivity : Activity(), BleClient.Listener {
             ota?.fail("Disconnected during the update, the pet keeps its old firmware")
         }
         updateMon()
+        updateMusicUi()
+    }
+
+    // ------------------------------------------------------------------ Music sync (FW 1.4.0)
+    private fun toggleMusicSync() {
+        val app = application as EchoApp
+        app.setMusicSync(!app.music.enabled)
+        updateMusicUi()
+    }
+
+    private fun updateMusicUi() {
+        if (!::musicInfo.isInitialized) return
+        val app = application as EchoApp
+        val t = NowPlaying.title
+        val a = NowPlaying.artist
+        val none = t.isEmpty() && a.isEmpty()
+        val state = when {
+            none -> "nothing playing"
+            NowPlaying.playing -> "playing"
+            else -> "paused"
+        }
+        musicInfo.text = (if (none) "No song detected" else "\u266A " + t + (if (a.isNotEmpty()) "\n" + a else "")) +
+            "\n[" + state + "]\n" + app.musicLine()
+        musicBtn.text = if (app.music.enabled) "Auto-sync: ON" else "Auto-sync: OFF"
     }
 
     // ------------------------------------------------------------------ Device monitor (telemetry, FW 1.3.0)
@@ -1393,6 +1439,10 @@ class MainActivity : Activity(), BleClient.Listener {
             text.startsWith("ERR:") -> {
                 val p = text.split(":")
                 val what = p.getOrElse(2) { "command" }
+                if (what == "MUS" || (what == "CMD" && p.getOrNull(1) == "UNKNOWN" && System.currentTimeMillis() - (application as EchoApp).lastMusSent < 3000)) {
+                    updateMusicUi()   // handled by the background sync (busy, or an older firmware); no toast for the automatic sends
+                    return
+                }
                 if (what == "MON") {
                     monitor.setState("Link too slow for telemetry (MTU)", false)
                     return

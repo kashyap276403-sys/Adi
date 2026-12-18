@@ -29,14 +29,32 @@ object NowPlaying {
     @Volatile var artist = ""
     @Volatile var playing = false
     var onChange: (() -> Unit)? = null
+    /** More listeners next to [onChange]: the background music sync and the Control tab card. Called on the main thread. */
+    val observers = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+    /** The media session that is playing (or last played): used to pause and resume the real player. */
+    @Volatile var controller: MediaController? = null
     private val main = Handler(Looper.getMainLooper())
+
+    /** Pause if playing, otherwise play. False if there is no media session to talk to. */
+    fun togglePlayPause(): Boolean {
+        val c = controller ?: return false
+        return try {
+            if (c.playbackState?.state == PlaybackState.STATE_PLAYING) c.transportControls.pause() else c.transportControls.play()
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
 
     fun set(t: String, a: String, p: Boolean) {
         val changed = t != title || a != artist || p != playing
         title = t
         artist = a
         playing = p
-        if (changed) main.post { onChange?.invoke() }
+        if (changed) main.post {
+            onChange?.invoke()
+            for (o in observers) o()
+        }
     }
 
     /** True once the user switched "Notification access" on for this app (needed to read media sessions). */
@@ -105,6 +123,7 @@ class NowPlayingService : NotificationListenerService() {
         } catch (e: Exception) {
             // ignore
         }
+        NowPlaying.controller = null
         NowPlaying.set("", "", false)
         super.onListenerDisconnected()
     }
@@ -146,6 +165,7 @@ class NowPlayingService : NotificationListenerService() {
         val best = controllers.firstOrNull { isPlaying(it) && it.metadata != null }
             ?: controllers.firstOrNull { it.metadata != null }
         val md = best?.metadata
+        NowPlaying.controller = best
         if (best == null || md == null) {
             NowPlaying.set("", "", false)
             return

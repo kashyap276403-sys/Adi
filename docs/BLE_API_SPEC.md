@@ -280,7 +280,7 @@ Control:
 | `MON:ON` | `OK:MON:ON` or `ERR:MTU:MON` | starts telemetry and renews a 12 s lease. The app repeats it every 5 s; if it stops, the pet stops by itself |
 | `MON:OFF` | `OK:MON:OFF` | stops telemetry |
 | `MON:ONCE` | `OK:MON:ONCE` | one full set of packets now (lease 3 s) |
-| `CPU:80` / `CPU:160` | `OK:CPU:<mhz>` | CPU clock, not saved: 160 MHz again after a reset. Bluetooth and the OLED bus keep working at 80 |
+| `CPU:80` / `CPU:160` | `OK:CPU:<mhz>` | CPU clock, not saved: the firmware starts at 80 MHz after every reset. Bluetooth and the OLED bus keep working at 80 |
 | `RESTART` | `OK:RESTART` | reboots the pet after 0.6 s (refused with `ERR:BUSY_OTA:RESTART` during OTA or an upload) |
 | `WIFI:ON` / `WIFI:OFF`, `SLEEP:0` / `SLEEP:1` | unchanged | used by the quick buttons |
 
@@ -291,7 +291,7 @@ Packets (all keys are short on purpose; memory values are KB):
 | `t` | Rate | Keys |
 |---|---|---|
 | 1 live | 2 s | `bv` battery mV, `bp` percent (-1 none), `bs` C charging / D on battery / L low / N none, `tc` die temperature C, `mhz`, `up` uptime s, `ht` heap total, `hp` free, `hm` lowest free ever, `hx` biggest free block, `rs` RSSI dBm (0 unknown), `mtu`, `wf` OFF/AP, `clk` HH:MM:SS |
-| 2 io | 2 s and at once when a pin changes | `io` bit mask (1 Top GPIO 3, 2 Left GPIO 4, 4 Right GPIO 5, 8 Next GPIO 0, 16 Select GPIO 1; 1 = touched or pressed), `tn` [top,left,right] tap counters, `scr` screen, `pg` EYES/CLOCK/POMO/NOTES, `md` mood, `ct` OLED contrast 0-255 (0 = display off), `sl` 1 = pet asleep, `ol` 1 = OLED answers on I2C |
+| 2 io | 2 s and at once when a pin changes | `io` bit mask (1 Top GPIO 3, 2 Left GPIO 4, 4 Right GPIO 5, 8 Next GPIO 0, 16 Select GPIO 1; 1 = touched or pressed), `tn` [top,left,right] tap counters, `scr` screen, `pg` EYES/CLOCK/POMO/NOTES/MUSIC, `md` mood, `ct` OLED contrast 0-255 (0 = display off), `sl` 1 = pet asleep, `ol` 1 = OLED answers on I2C |
 | 3 system | 10 s | `fw`, `chip`, `rr` reset reason (POWERON, SW_RESET, WDT, BROWNOUT, DEEPSLEEP, PANIC, EXT), `bc` boot count, `fl` flash, `sk` firmware size, `fo` free OTA space, `ap` active partition, `fsT`/`fsU`/`fsF` LittleFS total/used/free, `mac`, `ip` |
 | 4 files | 10 s | `p` page, `np` pages, `n` total files, `f` [[name, bytes], ...] 4 per page |
 
@@ -300,3 +300,22 @@ Example live packet: `{"t":1,"bv":3920,"bp":69,"bs":"D","tc":41.5,"mhz":160,"up"
 Pausing: the app sends `MON:OFF` when it goes to the background or leaves the Control tab. While the pet sleeps (display off or sleeping face) it sends one last io packet with `sl:1` and then nothing until it wakes, then a full set. Nothing is sent during OTA, streaming or file uploads.
 
 Honest limits: the battery state is a guess (the ADC cannot see a charger): a voltage rising 20 mV or more over 30 to 40 s reads as charging, a full cell on a charger reads as on battery. The die temperature is the chip's own sensor, a few degrees above the case. Tap counters count rising edges since boot. The boot counter is stored in Preferences (`echo`/`bc`); it is not a credential.
+
+## 16. What is new in 1.4.0: music mode and track sync (nothing removed, nothing renamed)
+
+The phone tells ECHO what it plays; ECHO draws the title (scrolls when longer than the window), 8 segmented equalizer bars with falling peak dots, and a status line (PLAYING / PAUSED + artist).
+
+| Command | Reply | Notes |
+|---|---|---|
+| `MUS:PLAY:<title>\|<artist>` | `OK:MUS:PLAY` | enters or updates music mode. Title max 48, artist max 32 characters, printable ASCII (other bytes show as `?`). `MUS:PLAY` alone resumes. Refused with `ERR:BUSY_STREAM:MUS` / `ERR:BUSY_OTA:MUS`; answers `OK:MUS:SKIP` when the screen is off or a stored animation plays (a track change never wakes a sleeping pet) |
+| `MUS:PAUSE` | `OK:MUS:PAUSE` (or `OK:MUS:IDLE` when not in music mode) | bars drop to a floor, pause icon. After 5 minutes paused the pet returns to the eyes |
+| `MUS:STOP` | `OK:MUS:STOP` | back to the normal home screen |
+| `MUS:BARS:<b1,...,b8>` | none | optional real levels 0 to 100; fresh for 1.5 s, then the simulated beat takes over again. Keep it under about 10 per second (the command queue has 8 slots) |
+
+Events from the pet: `EVT:MUS_TOGGLE` (SELECT pressed while in music mode: the app plays or pauses the real player) and `EVT:MUS_EXIT` (NEXT pressed: the app stays out of music mode until the track changes or playback resumes).
+
+Behaviour: music mode covers the home screen on every page; notification banners and popups still draw on top. While music is playing the pet does not fall asleep. Disconnecting, or starting the live stream (`STREAM_START`), leaves music mode; the app sends `MUS:PLAY` again after it reconnects or when `EVT:STREAM_STOP` arrives. Older firmware answers `ERR:UNKNOWN:CMD`; the app then stops sending.
+
+Honest limits: Android does not let one app read the audio of another, so the bars are a simulated beat pattern, not the spectrum of the song. `MUS:BARS` is there for a source that really has levels. Only English letters, digits and punctuation show on the OLED; accents are stripped by the app, other scripts show as `?` and a title made only of such letters shows "Now playing".
+
+App side: the existing notification-listener service reads the active media session (title, artist, play state) and `EchoApp` sends the commands even when the screen is off. Changes are held for 350 ms so title and state settle, the same state is never sent twice, and sends are at least 300 ms apart. Control tab, "Music sync" card: auto-sync switch, live preview, Send now, Pause / Resume (controls the real player), Stop music mode.

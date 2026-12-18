@@ -288,6 +288,10 @@ static void handleButtons() {
     else if (b.clicks >= 2) menuKey(KEY_OPEN);
   } else {
     if (a.clicks == 1) {
+      if (M.on) {   // NEXT leaves music mode (the app is told, so it does not bring it straight back)
+        musicStop();
+        sendResp("EVT:MUS_EXIT");
+      }
       pageNext();
       wakeUp();
     } else if (a.clicks == 2) menuToggle();
@@ -296,7 +300,10 @@ static void handleButtons() {
       wakeUp();
       showPopup(G.mute ? "SILENT MODE ON" : "SOUND ON");
     }
-    if (b.clicks) pageSelect(b.clicks);
+    if (b.clicks) {
+      if (M.on) sendResp("EVT:MUS_TOGGLE");   // SELECT = play/pause on the phone
+      else pageSelect(b.clicks);
+    }
   }
 
   if (b.longStart && !G.bleOta) ESP.restart();
@@ -419,7 +426,7 @@ static void updateMood() {
     G.mood = MOOD_IDLE;
   }
   if (G.mood == MOOD_IDLE && screen == SCR_HOME && !G.timerRunning && !G.streaming && !G.alarmRinging &&
-      now - G.lastActivity >= SLEEP_AFTER_MS) {
+      now - G.lastActivity >= SLEEP_AFTER_MS && !(M.on && M.playing)) {
     G.mood = MOOD_SLEEP;
   }
   // gentle reminder every minute while the battery is low

@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import java.util.TimeZone
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -55,6 +56,112 @@ class EchoApp : Application(), BleClient.Listener {
         }
     }
 
+    // ---- music sync (firmware 1.4.0): what the phone plays becomes MUS: commands, works without the screen ----
+    val music = EchoMediaSync()
+    @Volatile var lastMusSent = 0L
+        private set
+    private var musicBlocked = false         // the live stream owns the pet's screen
+    private var musicUnsupported = false     // older firmware
+    private var musicRetryAt = 0L
+    private val musicPollTick = Runnable { musicPoll() }
+    private val nowObserver: () -> Unit = {
+        music.onTrack(NowPlaying.title, NowPlaying.artist, NowPlaying.playing, SystemClock.elapsedRealtime())
+        scheduleMusicPoll(EchoMediaSync.SETTLE_MS + 30)
+    }
+
+    private fun scheduleMusicPoll(delay: Long) {
+        h.removeCallbacks(musicPollTick)
+        h.postDelayed(musicPollTick, delay)
+    }
+
+    private fun musicPoll() {
+        val now = SystemClock.elapsedRealtime()
+        val ready = ble.state == BleClient.State.AUTHED && !musicUnsupported && !musicBlocked && now >= musicRetryAt
+        val cmds = music.poll(now, ready)
+        for (c in cmds) {
+            lastMusSent = System.currentTimeMillis()
+            ble.command(c)
+        }
+        if (cmds.isNotEmpty()) scheduleMusicPoll(1000)   // a second look in case more became due meanwhile
+    }
+
+    fun setMusicSync(on: Boolean) {
+        prefs.edit().putBoolean("msync", on).apply()
+        music.setEnabled(on)
+        musicPoll()
+        if (on) scheduleMusicPoll(100)
+    }
+
+    /** "Send now": the current track goes to the pet again, even if it was sent before. */
+    fun musicSendNow(): Boolean {
+        if (ble.state != BleClient.State.AUTHED) return false
+        musicUnsupported = false
+        musicBlocked = false
+        musicRetryAt = 0
+        music.setEnabled(true)
+        music.sendNow()
+        musicPoll()
+        return true
+    }
+
+    fun musicStopMode() {
+        music.stopByUser()
+        musicPoll()
+    }
+
+    /** Pauses or resumes the real player on the phone; the pet follows through the normal sync. Without a media session it only changes the pet. */
+    fun musicPauseResume(): Boolean {
+        if (NowPlaying.togglePlayPause()) return true
+        if (ble.state != BleClient.State.AUTHED) return false
+        ble.command(if (music.isPlaying) EchoMediaSync.PAUSE else EchoMediaSync.playCommand(music.trackTitle, music.trackArtist))
+        return true
+    }
+
+    /** One line for the card: what the pet is doing with the music. */
+    fun musicLine(): String = when {
+        !NowPlaying.isEnabled(this) -> "Notification access is off: allow it so ECHO OS can see the song"
+        !music.enabled -> "Auto-sync is off"
+        ble.state != BleClient.State.AUTHED -> "ECHO is not connected"
+        musicUnsupported -> "ECHO needs firmware 1.4.0 (Update tab)"
+        musicBlocked -> "The live stream is using the pet's screen"
+        music.hasSomething && music.isPlaying -> "Showing on ECHO"
+        music.hasSomething -> "Paused on ECHO"
+        else -> "Waiting for a song"
+    }
+
+    override fun onStatus(json: String) {
+        val v = StatusInfo.parse(json)?.version ?: return
+        if (v.isNotEmpty()) musicUnsupported = !Telemetry.fwAtLeast(v, 1, 4, 0)
+    }
+
+    override fun onCmd(text: String) {
+        val now = SystemClock.elapsedRealtime()
+        when {
+            text == "EVT:MUS_TOGGLE" -> NowPlaying.togglePlayPause()   // SELECT on the pet = play/pause on the phone
+            text == "EVT:MUS_EXIT" -> music.petExited()
+            text.startsWith("EVT:STREAM_STOP") -> {
+                musicBlocked = false
+                music.reset()
+                scheduleMusicPoll(500)
+            }
+            text == "OK:MUS:SKIP" -> {   // the pet's screen was off: try again later
+                music.forgetSent()
+                musicRetryAt = now + 20000
+                scheduleMusicPoll(20500)
+            }
+            text == "ERR:BUSY_STREAM:MUS" -> {
+                musicBlocked = true
+                music.forgetSent()
+            }
+            text == "ERR:BUSY_OTA:MUS" -> {
+                music.forgetSent()
+                musicRetryAt = now + 30000
+                scheduleMusicPoll(30500)
+            }
+            text == "ERR:UNKNOWN:CMD" && System.currentTimeMillis() - lastMusSent < 3000 -> musicUnsupported = true
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -62,9 +169,15 @@ class EchoApp : Application(), BleClient.Listener {
         ble = BleClient(this)
         ble.listener = mux
         mux.add(this)
+        music.setEnabled(prefs.getBoolean("msync", true))
+        NowPlaying.observers.add(nowObserver)
     }
 
     override fun onState(s: BleClient.State, msg: String) {
+        music.reset()                    // a new link: the pet knows nothing about the song yet
+        musicBlocked = false
+        musicRetryAt = 0
+        if (s == BleClient.State.AUTHED) scheduleMusicPoll(1500)
         if (s == BleClient.State.AUTHED) {
             // the pet shows --:-- until it knows the time: send it right after login, no Wi-Fi needed
             val now = System.currentTimeMillis()

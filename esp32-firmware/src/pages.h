@@ -255,6 +255,12 @@ static void drawPageDots(Adafruit_SSD1306& d) {
 }
 
 static void drawHomePage(Adafruit_SSD1306& d) {
+  if (M.on) {   // music mode takes the whole home screen, on every page
+    drawMusic(d);
+    drawPopup(d);
+    drawNotif(d);
+    return;
+  }
   switch (G.homePage) {
     case 1:
       drawPageClock(d);
