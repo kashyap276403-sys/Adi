@@ -455,6 +455,7 @@ static void render() {
   bool wantDim = (G.mood == MOOD_SLEEP && screen == SCR_HOME && !G.streaming);
   if (wantDim != dimNow) {
     dimNow = wantDim;
+    G.dimmed = wantDim;
     if (wantDim) {
       display.ssd1306_command(SSD1306_SETCONTRAST);
       display.ssd1306_command(OLED_CONTRAST_DIM);
@@ -497,6 +498,7 @@ void setup() {
 
   if (!LittleFS.begin(true)) Serial.println("LittleFS mount failed");
   schedLoad();
+  telemInit();
 
   Wire.begin(PIN_SDA, PIN_SCL);
   Wire.setClock(400000);
@@ -540,6 +542,7 @@ void loop() {
 
   if (G.battCutoff && !G.bleOta) enterDeepSleep(true);
 
+  telemPoll(millis());
   handleButtons();
   handleTouch();
   serviceClocks();

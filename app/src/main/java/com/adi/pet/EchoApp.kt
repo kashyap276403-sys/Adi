@@ -27,6 +27,7 @@ class ListenerMux : BleClient.Listener {
     override fun onWriteDone(tag: String) = all.forEach { it.onWriteDone(tag) }
     override fun onLog(s: String) = all.forEach { it.onLog(s) }
     override fun onRssi(rssi: Int) = all.forEach { it.onRssi(rssi) }
+    override fun onTelemetry(json: String) = all.forEach { it.onTelemetry(json) }
 }
 
 /**

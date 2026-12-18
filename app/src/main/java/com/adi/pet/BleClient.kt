@@ -45,6 +45,8 @@ class BleClient(private val ctx: Context) {
         fun onWriteDone(tag: String) {}
         fun onLog(s: String) {}
         fun onRssi(rssi: Int) {}
+        /** One telemetry packet from firmware 1.3.0 (the JSON after the "TEL:" prefix). */
+        fun onTelemetry(json: String) {}
     }
 
     var listener: Listener? = null
@@ -435,6 +437,10 @@ class BleClient(private val ctx: Context) {
         when (u) {
             Ble.CMD -> {
                 val text = String(v, Charsets.UTF_8)
+                if (text.startsWith("TEL:")) {   // telemetry shares the CMD notifications, keep it away from the command handlers
+                    listener?.onTelemetry(text.substring(4))
+                    return
+                }
                 if (text.startsWith("OK:AUTH")) {
                     retry = 0
                     setState(State.AUTHED, "Connected")

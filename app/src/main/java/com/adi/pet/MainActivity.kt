@@ -96,6 +96,22 @@ class MainActivity : Activity(), BleClient.Listener {
     private var ditherVideo = true
     private var converter: Cancelable? = null
     private var uploader: FileUploader? = null
+    private lateinit var monitor: DeviceMonitor
+    private var tel = Telemetry()
+    private var resumed = false
+    private var monWanted = false
+    private var monUnsupported = false
+    private var lastMonSent = 0L
+    private var lastTelAt = 0L
+    private val monTick = object : Runnable {
+        override fun run() {
+            if (!monWanted) return
+            lastMonSent = System.currentTimeMillis()
+            ble.command("MON:ON")          // keeps the pet's 12 s telemetry lease alive
+            refreshMonState()
+            h.postDelayed(this, 5000)
+        }
+    }
     private lateinit var bgBtn: TextView
     private lateinit var routineInfo: TextView
     private lateinit var nmInfo: TextView
@@ -194,8 +210,16 @@ class MainActivity : Activity(), BleClient.Listener {
         }
     }
 
+    override fun onPause() {
+        resumed = false
+        updateMon()                  // telemetry pauses in the background (the pet stops after its lease anyway)
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
+        resumed = true
+        updateMon()
         updateNpUi()                 // the user may just have allowed notification access
         updateNmUi()
         if (prefs.getBoolean("bg", true) && hasPermissions()) EchoService.start(this)
@@ -253,6 +277,7 @@ class MainActivity : Activity(), BleClient.Listener {
                 }.start()
         }
         currentPage = i
+        updateMon()
         for ((k, t) in tabs.withIndex()) {
             val on = k == i
             t.setTextColor(if (on) ACCENT else DIM)
@@ -379,6 +404,25 @@ class MainActivity : Activity(), BleClient.Listener {
         v.addView(section("Status"))
         statusText = label("Not connected", 13f, TXT, mono = true)
         v.addView(card(statusText).also { it.glow(ACCENT, 6) })
+
+        v.addView(section("Device monitor"))
+        monitor = DeviceMonitor(
+            this,
+            { c -> cmd(c) },
+            { go ->
+                AlertDialog.Builder(this)
+                    .setTitle("Restart the pet?")
+                    .setMessage("ECHO reboots and the Bluetooth link drops for a few seconds. It reconnects by itself.")
+                    .setPositiveButton("Restart") { _, _ -> go() }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            },
+            {
+                prefs.edit().putBoolean("mon", !prefs.getBoolean("mon", true)).apply()
+                updateMon()
+            }
+        )
+        v.addView(monitor.view)
 
         v.addView(section("Mood"))
         val moods = listOf(
@@ -1238,6 +1282,46 @@ class MainActivity : Activity(), BleClient.Listener {
             if (streaming) stopStreamLoop()
             ota?.fail("Disconnected during the update, the pet keeps its old firmware")
         }
+        updateMon()
+    }
+
+    // ------------------------------------------------------------------ Device monitor (telemetry, FW 1.3.0)
+    /** Telemetry runs only while this screen shows the Control tab, the app is in front, the pet is linked and the user did not pause it. */
+    private fun updateMon() {
+        if (!::monitor.isInitialized) return
+        val linked = ble.state == BleClient.State.AUTHED
+        val ver = status?.version ?: ""
+        if (ver.isNotEmpty()) monUnsupported = !Telemetry.fwAtLeast(ver, 1, 3, 0)
+        val enabled = prefs.getBoolean("mon", true)
+        monitor.setPaused(!enabled)
+        val want = resumed && currentPage == 1 && linked && enabled && !monUnsupported
+        if (want != monWanted) {
+            monWanted = want
+            h.removeCallbacks(monTick)
+            if (want) monTick.run() else if (linked && !monUnsupported) ble.command("MON:OFF")
+        }
+        refreshMonState()
+    }
+
+    private fun refreshMonState() {
+        if (!::monitor.isInitialized) return
+        val now = System.currentTimeMillis()
+        when {
+            ble.state != BleClient.State.AUTHED -> monitor.setState("Not connected (Connect tab)", false)
+            monUnsupported -> monitor.setState("Needs firmware 1.3.0 (Update tab)", false)
+            !prefs.getBoolean("mon", true) -> monitor.setState("Paused by you", false)
+            tel.gotIo && tel.asleep -> monitor.setState("Paused: the pet is asleep", false)
+            now - lastTelAt > 7000 -> monitor.setState("Waiting for data...", false)
+            else -> monitor.setState("LIVE  every 2 s", true)
+        }
+    }
+
+    override fun onTelemetry(json: String) {
+        val n = tel.merge(json) ?: return
+        tel = n
+        lastTelAt = System.currentTimeMillis()
+        monitor.render(n)
+        refreshMonState()
     }
 
     override fun onScanResult(d: BluetoothDevice, rssi: Int) {
@@ -1254,7 +1338,7 @@ class MainActivity : Activity(), BleClient.Listener {
     override fun onRssi(rssi: Int) = renderStatus()
 
     override fun onCmd(text: String) {
-        addLog("< $text")
+        if (!text.startsWith("OK:MON")) addLog("< $text")   // the 5 s keep-alive would flood the log
         uploader?.onMessage(text)
         when {
             text.startsWith("OK:STREAM_START") -> startStreamLoop()
@@ -1277,6 +1361,16 @@ class MainActivity : Activity(), BleClient.Listener {
             text.startsWith("EVT:WIFI_OFF") || text.startsWith("OK:WIFI_OFF") -> wifiInfo.text = "Wi-Fi is off"
             text.startsWith("ERR:") -> {
                 val p = text.split(":")
+                val what = p.getOrElse(2) { "command" }
+                if (what == "MON") {
+                    monitor.setState("Link too slow for telemetry (MTU)", false)
+                    return
+                }
+                if (what == "CMD" && p.getOrNull(1) == "UNKNOWN" && System.currentTimeMillis() - lastMonSent < 3000) {
+                    monUnsupported = true   // an older firmware does not know MON:
+                    updateMon()
+                    return
+                }
                 toast("${p.getOrElse(2) { "command" }} failed: ${p.getOrElse(1) { "error" }}")
             }
         }
@@ -1287,6 +1381,7 @@ class MainActivity : Activity(), BleClient.Listener {
         status = s
         if (s.version.isNotEmpty() && verEdit.text.toString() == "1.0.0") verEdit.setText(s.version)
         renderStatus()
+        updateMon()
     }
 
     override fun onStorage(json: String) {

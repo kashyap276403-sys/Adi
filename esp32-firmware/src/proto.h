@@ -11,6 +11,7 @@
 #include <Adafruit_SSD1306.h>
 #include "config.h"
 #include "menu.h"
+#include "telemetry.h"
 
 // ---------- Limits ----------
 #define STREAM_HDR       4
@@ -694,6 +695,115 @@ static int hexVal(char c) {
   return -1;
 }
 
+static int telRssi() {
+  int8_t r = 0;
+  if (bleConnected && ble_gap_conn_rssi(bleConnId, &r) == 0) return (int)r;
+  return 0;
+}
+
+// ---------- Telemetry (1.3.0) ----------
+// The app keeps it alive with MON:ON every few seconds (a lease). It stops by itself when the lease runs out,
+// when the app says MON:OFF, while the pet sleeps (one last packet with sl=1), and during OTA, streaming or uploads.
+#define TEL_T1 0x01
+#define TEL_T2 0x02
+#define TEL_T3 0x04
+#define TEL_T4 0x08
+static uint32_t telLeaseUntil = 0;     // 0 = off
+static uint8_t telPend = 0;            // packets waiting to go out, one per loop pass
+static uint32_t telNextAt = 0, telSysAt = 0, telLastSend = 0;
+static uint8_t telFilePage = 0, telFilePages = 1;
+static bool telAsleepSent = false;
+
+static bool telOn() { return telLeaseUntil != 0; }
+static bool telBusy() { return otaActive() || G.streaming || G.bleOta || upOpen || cleanActive || wifiOtaUploading; }
+static bool telAsleep() { return G.screenOff || G.mood == MOOD_SLEEP; }
+
+// Telemetry rides on the CMD notifications as "TEL:<json>" (no new GATT characteristic, so a phone with a cached
+// service table keeps working after the firmware update). The app splits it off before the command handlers.
+static void telSendBuf(const char* b, int n) {
+  if (n <= 0 || !bleConnected) return;
+  if (bleMtu < (uint16_t)(n + 4 + 3)) return;   // never send a cut-off JSON
+  char o[244];
+  memcpy(o, "TEL:", 4);
+  memcpy(o + 4, b, (size_t)n);
+  bleSend(chCmd, (const uint8_t*)o, (size_t)n + 4);
+}
+
+static void telStart(uint32_t now) {
+  telLeaseUntil = now + TEL_LEASE_MS;
+  if (!telLeaseUntil) telLeaseUntil = 1;
+}
+
+static void telKick(uint32_t now) {   // MON:ON arrived: first full set right away
+  bool wasOn = telOn();
+  telStart(now);
+  if (!wasOn) {
+    telPend = TEL_T1 | TEL_T2 | TEL_T3 | TEL_T4;
+    telFilePage = 0;
+    telNextAt = now + TEL_PERIOD_MS;
+    telSysAt = now + TEL_SYS_PERIOD_MS;
+    telAsleepSent = false;
+  }
+}
+
+static void telLoop(uint32_t now) {
+  if (!telOn()) return;
+  if (!authed || !bleConnected || (int32_t)(now - telLeaseUntil) >= 0) {
+    telLeaseUntil = 0;
+    telPend = 0;
+    return;
+  }
+  if (telBusy()) return;
+  bool asleep = telAsleep();
+  if (asleep) {   // pause polling while the pet sleeps: one last IO packet tells the app why
+    if (!telAsleepSent) {
+      char b[236];
+      telSendBuf(b, telBuildIo(b, sizeof(b), now, true));
+      telAsleepSent = true;
+      telPend = 0;
+    }
+    return;
+  }
+  if (telAsleepSent) {   // woke up: resume with a full set
+    telAsleepSent = false;
+    telPend = TEL_T1 | TEL_T2 | TEL_T3 | TEL_T4;
+    telFilePage = 0;
+    telNextAt = now;
+    telSysAt = now + TEL_SYS_PERIOD_MS;
+  }
+  if ((int32_t)(now - telNextAt) >= 0) {
+    telNextAt = now + TEL_PERIOD_MS;
+    telPend |= TEL_T1 | TEL_T2;
+  }
+  if ((int32_t)(now - telSysAt) >= 0) {
+    telSysAt = now + TEL_SYS_PERIOD_MS;
+    telPend |= TEL_T3 | TEL_T4;
+    telFilePage = 0;
+  }
+  if (T.ioChanged) {
+    T.ioChanged = false;
+    telPend |= TEL_T2;   // pin changed: instant event
+  }
+  if (!telPend || now - telLastSend < 30) return;
+  char b[236];
+  int n = 0;
+  if (telPend & TEL_T2) {
+    telPend &= ~TEL_T2;
+    n = telBuildIo(b, sizeof(b), now, false);
+  } else if (telPend & TEL_T1) {
+    telPend &= ~TEL_T1;
+    n = telBuildLive(b, sizeof(b), now, telRssi(), (unsigned)bleMtu);
+  } else if (telPend & TEL_T3) {
+    telPend &= ~TEL_T3;
+    n = telBuildSys(b, sizeof(b));
+  } else if (telPend & TEL_T4) {
+    n = telBuildFiles(b, sizeof(b), telFilePage, telFilePages);
+    if (++telFilePage >= telFilePages) telPend &= ~TEL_T4;
+  }
+  telLastSend = now;
+  telSendBuf(b, n);
+}
+
 static void execCommand(char* s) {
   size_t L = strlen(s);
   while (L && (s[L - 1] == '\r' || s[L - 1] == '\n')) s[--L] = 0;
@@ -777,6 +887,48 @@ static void execCommand(char* s) {
     G.clockTz = (int16_t)tz;
     G.clockSet = true;
     respOk("TIME");
+    return;
+  }
+  if (startsCI(s, "MON:")) {
+    const char* a = s + 4;
+    if (eqCI(a, "ON")) {
+      if (bleMtu < 200) return respErr("MON", "MTU");
+      telKick(now);
+      return respOk("MON", "ON");
+    }
+    if (eqCI(a, "OFF")) {
+      telLeaseUntil = 0;
+      telPend = 0;
+      return respOk("MON", "OFF");
+    }
+    if (eqCI(a, "ONCE")) {
+      if (bleMtu < 200) return respErr("MON", "MTU");
+      telPend = TEL_T1 | TEL_T2 | TEL_T3 | TEL_T4;
+      telFilePage = 0;
+      if (!telOn()) telStart(now);   // short lease so the queued packets go out, then it lapses
+      telLeaseUntil = now + 3000UL;
+      telAsleepSent = false;
+      return respOk("MON", "ONCE");
+    }
+    return respErr("MON", "BAD_ARG");
+  }
+  if (startsCI(s, "CPU:")) {
+    long mhz = strtol(s + 4, nullptr, 10);
+    if (mhz != 80 && mhz != 160) return respErr("CPU", "BAD_ARG");
+    if (busyFlash() || G.streaming) return respErr("CPU", "BUSY_OTA");
+    if (!setCpuFrequencyMhz((uint32_t)mhz)) return respErr("CPU", "FAIL");
+    char b[8];
+    snprintf(b, sizeof(b), "%ld", mhz);
+    respOk("CPU", b);
+    statusDirty = true;
+    return;
+  }
+  if (eqCI(s, "RESTART")) {
+    if (busyFlash() || upOpen) return respErr("RESTART", "BUSY_OTA");
+    respOk("RESTART");
+    showPopup("RESTARTING...", 1000);
+    G.restartAt = now + 600UL;
+    if (!G.restartAt) G.restartAt = 1;
     return;
   }
   if (eqCI(s, "GET_STATUS")) {
@@ -1187,6 +1339,8 @@ static void protoLoop() {
     if (G.streaming) streamStop("DISCONNECT");
     if (otaActive()) otaAbort(0, false);
     upAbort();
+    telLeaseUntil = 0;
+    telPend = 0;
     NimBLEDevice::startAdvertising();   // no-op while already advertising
   }
   if (upOpen && now - upLast > 15000UL) upAbort();   // upload went quiet
@@ -1195,7 +1349,7 @@ static void protoLoop() {
   while (cmdPop(c)) {
     // any real command counts as activity (polling and handshake do not, or the app would keep the pet awake)
     if (strncmp(c.s, "GET_", 4) != 0 && strncmp(c.s, "HELLO", 5) != 0 && strncmp(c.s, "AUTH", 4) != 0 &&
-        strncmp(c.s, "TIME", 4) != 0)
+        strncmp(c.s, "TIME", 4) != 0 && strncmp(c.s, "MON:", 4) != 0)
       G.lastActivity = now;
     execCommand(c.s);
   }
@@ -1207,6 +1361,8 @@ static void protoLoop() {
     if (authed) sendResp(b);
   }
 
+  telLoop(now);
+  if (G.restartAt && (int32_t)(now - G.restartAt) >= 0) ESP.restart();
   streamPump(now);
   otaPump(now);
   cleanPump();

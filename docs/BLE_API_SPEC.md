@@ -268,3 +268,35 @@ New commands:
 
 Errors for FILE: `BAD_ARG`, `NO_SPACE`, `SIZE`, `CRC`, `TOO_BIG`, `BUSY_STREAM`, `BUSY_OTA`, `NO_FS`, `NO_FILE`, `FAIL`.
 `/boot.bin` is shown for about 1.2 s at power on. Wi-Fi credentials are still never stored; only the two schedule times use Preferences.
+
+## 15. What is new in 1.3.0: telemetry and Device Monitor (nothing removed, nothing renamed)
+
+Telemetry rides on the existing CMD notifications as `TEL:<json>` (no new GATT characteristic, so a phone with a cached service table keeps working after the update). Every packet is a compact JSON object under 236 bytes, so `TEL:` + JSON fits one notification at MTU 247. The app splits the `TEL:` lines off before its command handlers. Telemetry never counts as activity, so it cannot keep the pet awake.
+
+Control:
+
+| Command | Reply | Notes |
+|---|---|---|
+| `MON:ON` | `OK:MON:ON` or `ERR:MTU:MON` | starts telemetry and renews a 12 s lease. The app repeats it every 5 s; if it stops, the pet stops by itself |
+| `MON:OFF` | `OK:MON:OFF` | stops telemetry |
+| `MON:ONCE` | `OK:MON:ONCE` | one full set of packets now (lease 3 s) |
+| `CPU:80` / `CPU:160` | `OK:CPU:<mhz>` | CPU clock, not saved: 160 MHz again after a reset. Bluetooth and the OLED bus keep working at 80 |
+| `RESTART` | `OK:RESTART` | reboots the pet after 0.6 s (refused with `ERR:BUSY_OTA:RESTART` during OTA or an upload) |
+| `WIFI:ON` / `WIFI:OFF`, `SLEEP:0` / `SLEEP:1` | unchanged | used by the quick buttons |
+
+An older firmware answers `MON:` with `ERR:UNKNOWN:CMD`; the app then shows "Needs firmware 1.3.0".
+
+Packets (all keys are short on purpose; memory values are KB):
+
+| `t` | Rate | Keys |
+|---|---|---|
+| 1 live | 2 s | `bv` battery mV, `bp` percent (-1 none), `bs` C charging / D on battery / L low / N none, `tc` die temperature C, `mhz`, `up` uptime s, `ht` heap total, `hp` free, `hm` lowest free ever, `hx` biggest free block, `rs` RSSI dBm (0 unknown), `mtu`, `wf` OFF/AP, `clk` HH:MM:SS |
+| 2 io | 2 s and at once when a pin changes | `io` bit mask (1 Top GPIO 3, 2 Left GPIO 4, 4 Right GPIO 5, 8 Next GPIO 0, 16 Select GPIO 1; 1 = touched or pressed), `tn` [top,left,right] tap counters, `scr` screen, `pg` EYES/CLOCK/POMO/NOTES, `md` mood, `ct` OLED contrast 0-255 (0 = display off), `sl` 1 = pet asleep, `ol` 1 = OLED answers on I2C |
+| 3 system | 10 s | `fw`, `chip`, `rr` reset reason (POWERON, SW_RESET, WDT, BROWNOUT, DEEPSLEEP, PANIC, EXT), `bc` boot count, `fl` flash, `sk` firmware size, `fo` free OTA space, `ap` active partition, `fsT`/`fsU`/`fsF` LittleFS total/used/free, `mac`, `ip` |
+| 4 files | 10 s | `p` page, `np` pages, `n` total files, `f` [[name, bytes], ...] 4 per page |
+
+Example live packet: `{"t":1,"bv":3920,"bp":69,"bs":"D","tc":41.5,"mhz":160,"up":3725,"ht":292,"hp":175,"hm":146,"hx":107,"rs":-58,"mtu":247,"wf":"OFF","clk":"12:03:44"}`
+
+Pausing: the app sends `MON:OFF` when it goes to the background or leaves the Control tab. While the pet sleeps (display off or sleeping face) it sends one last io packet with `sl:1` and then nothing until it wakes, then a full set. Nothing is sent during OTA, streaming or file uploads.
+
+Honest limits: the battery state is a guess (the ADC cannot see a charger): a voltage rising 20 mV or more over 30 to 40 s reads as charging, a full cell on a charger reads as on battery. The die temperature is the chip's own sensor, a few degrees above the case. Tap counters count rising edges since boot. The boot counter is stored in Preferences (`echo`/`bc`); it is not a credential.
