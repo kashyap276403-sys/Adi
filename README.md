@@ -10,7 +10,7 @@ Android app and ESP32-C3 firmware for the **ECHO-BOT** desk pet (OLED robot face
 
 ## Hardware lock
 
-OLED SDA 6 / SCL 7, touch Top 3 / Left 4 / Right 5, buttons 0 and 1, battery on GPIO 2 (100k + 100k divider), passkey and app secret `849273`, Wi-Fi backup hotspot `ECHO-BOT` / `Echo#8492`.
+OLED SDA 6 / SCL 7, touch Top 3 / Left 4 / Right 5, buttons 0 and 1, battery on GPIO 2 (100k + 100k divider), passkey and app secret `276403`, Wi-Fi backup hotspot `ECHO-BOT` / `@alok1122`.
 
 ## Pet features
 
@@ -20,12 +20,13 @@ OLED SDA 6 / SCL 7, touch Top 3 / Left 4 / Right 5, buttons 0 and 1, battery on 
 - **1.2.0:** four home pages (eyes, desk clock, Pomodoro, notes viewer), gestures (double-tap Top = wink, hold Top = purr, Left+Right = tickle), boot logo and stored animation from LittleFS, notification banners (WhatsApp, Telegram, calls), night-sleep and morning-wake routine, exact battery voltage with deep sleep below 3.30 V.
 - **1.3.0:** live telemetry every 2 s (battery volts and percent, chip temperature, CPU MHz, uptime, reset reason, heap, flash, LittleFS and its files, touch and button states with tap counters, OLED health, BLE signal, Wi-Fi, MAC) shown in the app's Device Monitor; remote Wi-Fi off, CPU 80/160 MHz, sleep/wake and restart.
 - **1.4.0:** music mode: the phone's current song (Echo Music, Spotify, YouTube Music, any media app) shows on ECHO with a scrolling title and an 8-bar equalizer (simulated beat, not a real spectrum). NEXT on the pet leaves it, SELECT plays or pauses the phone.
+- **1.5.0:** new PIN and hotspot password (see above) and a **touch mapper**: every gesture (Top, Left, Right x single / double / hold, and Left + Right together) runs an action you pick in the app, saved on the pet.
 - Clock synced from the phone, popup messages from the app, live 128x64 drawing stream, BLE firmware update, Wi-Fi backup update.
 
 ## App tabs
 
 - **Connect**: scan, passkey pairing, app-secret handshake, reconnect, forget pairing, log.
-- **Control**: Music sync card (auto-sync, preview, send now, pause/resume, stop), Device Monitor (health strip, touch/button pills, RAM/flash/LittleFS meters, system card, quick power buttons; runs only while this tab is open and the pet is awake), status, 13 moods, Home/Menu, message popup, study timer, alarm, mute and key lock, display off/on, time sync.
+- **Control**: Touch mapper card, Music sync card (auto-sync, preview, send now, pause/resume, stop), Device Monitor (health strip, touch/button pills, RAM/flash/LittleFS meters, system card, quick power buttons; runs only while this tab is open and the pet is awake), status, 13 moods, Home/Menu, message popup, study timer, alarm, mute and key lock, display off/on, time sync.
 - **Stream**: draw or stamp text on a 128x64 pad and see it live on the pet's OLED. Also:
   - **Live typing** toggle: every letter typed in the text box appears on the pet at once (wrapped and auto-sized).
   - **Play ZIP / animation.h**: pick a `.zip` (e.g. `KOLAVERI.zip`) or a `.h` with 1024-byte frames (128x64, row-major, MSB first). Play/Pause, FPS 10-25, frame scrubber, loop. Toggles for page-layout frames and invert if a file looks wrong. Hex (`0x..`) and binary (`0b..`) values are read, decimal tables are not.
@@ -50,7 +51,7 @@ Locally: `gradle assembleDebug` (Android SDK 34, Gradle 8.9), `pio run -d esp32-
 ## First run
 
 1. Flash `echo_factory.bin` once over USB (`esptool.py --chip esp32c3 write_flash 0x0 echo_factory.bin`). Later updates go through the app's Update tab with `echo_firmware.bin`.
-2. Install the APK, allow Bluetooth, tap **Scan**, tap `ECHO-BOT`, type the passkey `849273` in the system dialog.
+2. Install the APK, allow Bluetooth, tap **Scan**, tap `ECHO-BOT`, type the passkey `276403` in the system dialog.
 3. The line under the title turns cyan and says "authed" when the handshake worked. Then use **Sync time from phone** once.
 
 ## Status

@@ -13,17 +13,17 @@ All multi-byte integers are **little endian**. All text is ASCII, UTF-8 is not s
 | Battery ADC | 2 | 100k + 100k divider, 3.30 V = 0 %, 4.20 V = 100 %. Under 2.5 V = nothing wired = unknown, no guard trips. GPIO 2 is a C3 strapping pin: keep the divider high impedance at reset |
 | Buzzer / vibration / mic SD | 10 / 20 / 21 | phase 2, disabled by `ENABLE_SOUND`, `ENABLE_VIBRATION`, `ENABLE_MIC` |
 
-Locked values (`config.h`): BLE passkey and app secret `849273`, Wi-Fi backup access point `ECHO-BOT` / `Echo#8492` (192.168.4.1), OTA header key `ECHO_OTA_2026`, `display.setTextWrap(false)`.
+Locked values (`config.h`): BLE passkey and app secret `276403`, Wi-Fi backup access point `ECHO-BOT` / `@alok1122` (192.168.4.1), OTA header key `ECHO_OTA_2026`, `display.setTextWrap(false)`.
 
 Build: `pio run -d esp32-firmware` (board `esp32-c3-devkitm-1`, `min_spiffs.csv` = two 1.9 MB OTA slots + 128 KB LittleFS). CI publishes `echo_firmware.bin` (OTA, app only) and `echo_factory.bin` (first USB flash at offset 0x0).
 
 ## 2. Security model (two layers)
 
-1. **BLE pairing**: LE Secure Connections, static passkey `849273` typed on the phone (the pet has no display, so the phone is the only place it is entered), bonding on. Every app characteristic needs an encrypted, MITM-protected link.
-2. **App handshake**: after connecting, send `AUTH:849273` on CMD. Until it succeeds only `HELLO` and `AUTH` work, and stream, OTA and notification writes are ignored. 3 wrong tries disconnects and locks AUTH for 30 s.
+1. **BLE pairing**: LE Secure Connections, static passkey `276403` typed on the phone (the pet has no display, so the phone is the only place it is entered), bonding on. Every app characteristic needs an encrypted, MITM-protected link.
+2. **App handshake**: after connecting, send `AUTH:276403` on CMD. Until it succeeds only `HELLO` and `AUTH` work, and stream, OTA and notification writes are ignored. 3 wrong tries disconnects and locks AUTH for 30 s.
 
 The passkey and secret are compile-time constants shared by all units (`BLE_PASSKEY`, `APP_SECRET` in `config.h`).
-The older wake service (`4fafc201-...`, characteristic `beb5483e-...`, write `PIN:849273|CMD:WIFI_ON` or `|CMD:WIFI_OFF`) is kept unchanged for existing clients. It needs no pairing.
+The older wake service (`4fafc201-...`, characteristic `beb5483e-...`, write `PIN:276403|CMD:WIFI_ON` or `|CMD:WIFI_OFF`) is kept unchanged for existing clients. It needs no pairing.
 
 ## 3. GATT table
 
@@ -178,7 +178,7 @@ fun beginPacket(size: Int, crc: Long, ver: String): ByteArray =
 
 ## 9. Wi-Fi backup OTA
 
-`WIFI:ON` (or the device menu: Battery & Sys > Top = Wi-Fi) starts a WPA2 hotspot `ECHO-BOT`, password `Echo#8492`, address `192.168.4.1`. It never joins another network and nothing is saved to flash. REST API (JSON):
+`WIFI:ON` (or the device menu: Battery & Sys > Top = Wi-Fi) starts a WPA2 hotspot `ECHO-BOT`, password `@alok1122`, address `192.168.4.1`. It never joins another network and nothing is saved to flash. REST API (JSON):
 
 | Route | Use |
 |---|---|
@@ -208,7 +208,7 @@ Menu: Study Timer (15/25/45/60), Stopwatch, Study Alarm (countdown), Mini-Tools 
 ## 11. Android integration notes
 
 - Permissions: `BLUETOOTH_SCAN` + `BLUETOOTH_CONNECT` (Android 12+), location only below 12. Use a foreground service for long OTA or streaming.
-- Flow: scan for the service UUID, `createBond()` (system asks for the passkey 849273), `connectGatt`, `discoverServices`, `requestMtu(247)`, `requestConnectionPriority(HIGH)`, enable notifications on CMD, STATUS, OTA_CTRL (write the CCCD, one at a time), `HELLO`, `AUTH` (secret `849273`).
+- Flow: scan for the service UUID, `createBond()` (system asks for the passkey 276403), `connectGatt`, `discoverServices`, `requestMtu(247)`, `requestConnectionPriority(HIGH)`, enable notifications on CMD, STATUS, OTA_CTRL (write the CCCD, one at a time), `HELLO`, `AUTH` (secret `276403`).
 - Android allows one GATT operation at a time: queue every read, write and descriptor write and continue in the callbacks. For Write No Response wait for `onCharacteristicWrite` between packets.
 - STORAGE JSON is longer than one MTU: call `readCharacteristic` once, Android issues the follow-up Read Blob requests itself.
 - After `DONE` the device reboots: expect a disconnect, reconnect, then `HELLO` to read the new version.
@@ -319,3 +319,24 @@ Behaviour: music mode covers the home screen on every page; notification banners
 Honest limits: Android does not let one app read the audio of another, so the bars are a simulated beat pattern, not the spectrum of the song. `MUS:BARS` is there for a source that really has levels. Only English letters, digits and punctuation show on the OLED; accents are stripped by the app, other scripts show as `?` and a title made only of such letters shows "Now playing".
 
 App side: the existing notification-listener service reads the active media session (title, artist, play state) and `EchoApp` sends the commands even when the screen is off. Changes are held for 350 ms so title and state settle, the same state is never sent twice, and sends are at least 300 ms apart. Control tab, "Music sync" card: auto-sync switch, live preview, Send now, Pause / Resume (controls the real player), Stop music mode.
+
+## 17. What is new in 1.5.0: new credentials and the touch mapper (nothing removed, nothing renamed)
+
+New values (`config.h`): BLE passkey and app secret `276403` (`AUTH:276403`, legacy wake service `PIN:276403|CMD:WIFI_ON` / `|CMD:WIFI_OFF`), Wi-Fi hotspot `ECHO-BOT` / `@alok1122`. The OLED OTA screen shows `PASS: @alok1122`. Wherever the older sections above say `276403` or `@alok1122` they now describe 1.5.0; a pet still on 1.4.0 or older uses `849273` / `Echo#8492`.
+
+Updating from 1.4.0: the app moves a saved secret of `849273` to `276403` on first start, so type `849273` in the Connect tab's App secret field, connect, flash 1.5.0 in the Update tab, then enter `276403`. Or flash `echo_factory.bin` over USB. A phone that is already bonded keeps its bond: the new passkey is only asked when pairing again (remove the pet in the phone's Bluetooth settings to force it).
+
+Touch mapper: ten slots, each runs one action. Hold = 2 s. Three or more quick taps count as a double tap. Stored in Preferences namespace `echo_tmap` (one byte per slot, key = slot name), so it survives reboots and power-off. Defaults equal the 1.4.0 reactions.
+
+| Command | Reply | Notes |
+|---|---|---|
+| `TMAP:GET` | `TMAP:{"v":1,"s":[10 action names in slot order]}` | slot order below |
+| `TMAP:SET:<slot>:<action>` | `OK:TMAP` | saved at once. `ERR:BAD_ARG:TMAP` for an unknown name, `ERR:FAIL:TMAP` if the flash write failed, `ERR:BUSY_OTA:TMAP` during OTA or upload |
+| `TMAP:RESET` | `OK:TMAP:RESET` | clears the namespace, defaults again |
+
+Slots (in order, case-insensitive): `TOP_SINGLE`, `TOP_DOUBLE`, `TOP_HOLD`, `LEFT_SINGLE`, `LEFT_DOUBLE`, `LEFT_HOLD`, `RIGHT_SINGLE`, `RIGHT_DOUBLE`, `RIGHT_HOLD`, `COMBO` (Left + Right together).
+Defaults: `MOOD_SURPRISED`, `MOOD_WINK`, `MOOD_PURR`, `MOOD_LOOK_LEFT`, `MOOD_WINK`, `MOOD_ANGRY`, `MOOD_LOOK_RIGHT`, `MOOD_WHISTLE`, `MOOD_TICKLE`, `MOOD_TICKLE`.
+Actions: `NONE`, `NEXT_PAGE`, `PREV_PAGE`, `MOOD_HAPPY`, `MOOD_WINK`, `MOOD_ANGRY`, `MOOD_DIZZY`, `MOOD_TICKLE`, `MOOD_RANDOM`, `TIMER_TOGGLE`, `SLEEP_TOGGLE`, `MUSIC_TOGGLE` (sends `EVT:MUS_TOGGLE`), `MUTE_TOGGLE`, `SHOW_CLOCK`, plus five that keep the old reactions available: `MOOD_SURPRISED`, `MOOD_LOOK_LEFT`, `MOOD_LOOK_RIGHT`, `MOOD_WHISTLE`, `MOOD_PURR`.
+
+Rules: the mapper works on every home page. Fixed page roles win over their slot: on the Pomodoro page Top single tap = start / pause, on the notes page Left / Right single tap = scroll. A touch on a sleeping (dimmed) pet only wakes it, like on a dark screen. In music mode `NEXT_PAGE`, `PREV_PAGE` and `SHOW_CLOCK` leave music mode. Not mapped any more: Top triple tap (was dizzy) and the 0.8 s "long" reactions; hold is now 2 s.
+`PIN:` commands exist only on the legacy wake service. The main protocol authenticates once with `AUTH:<secret>`.

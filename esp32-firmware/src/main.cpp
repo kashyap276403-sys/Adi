@@ -94,8 +94,8 @@ class Input {
 };
 
 static Input touchLeft(PIN_TOUCH_LEFT, false, TOUCH_LONG_MS);
-static Input touchRight(PIN_TOUCH_RIGHT, false, TOUCH_LONG_MS, TOUCH_XLONG_MS);
-static Input touchTop(PIN_TOUCH_TOP, false, TOUCH_LONG_MS, TOUCH_XLONG_MS);   // hold 2.5 s = purr
+static Input touchRight(PIN_TOUCH_RIGHT, false, TOUCH_LONG_MS, TOUCH_HOLD_MS);   // xlong = hold 2 s (touch mapper)
+static Input touchTop(PIN_TOUCH_TOP, false, TOUCH_LONG_MS, TOUCH_HOLD_MS);
 static Input btn1(PIN_BTN_1, true, BTN1_LONG_MS);
 static Input btn2(PIN_BTN_2, true, BTN2_LONG_MS);
 static bool touchReady = false;
@@ -330,6 +330,14 @@ static void handleTouch() {
       touchTop.cancel();
       return;
     }
+    if (G.mood == MOOD_SLEEP && screen == SCR_HOME && !G.streaming) {   // asleep (dimmed face): the first touch only wakes it
+      wakeUp();
+      fxNotify(30);
+      touchLeft.cancel();
+      touchRight.cancel();
+      touchTop.cancel();
+      return;
+    }
     wakeUp();
     fxNotify(30);
     if (animOn) {
@@ -360,59 +368,37 @@ static void handleTouch() {
     return;
   }
 
-  // Other pages: the sensors act as soft keys instead of poking the face
-  if (G.homePage != 0) {
-    if (G.homePage == 3) {            // notes: Left = previous page, Right = next page
-      if (l.clicks) notesScroll(false);
-      if (r.clicks) notesScroll(true);
-    } else if (G.homePage == 2) {     // pomodoro: Top = start / pause
-      if (t.clicks == 1) pageSelect(1);
-    }
-    return;
-  }
-
-  // Left + Right together: tickle, dizzy
+  // Left + Right together
   if ((l.pressed && touchRight.isDown()) || (r.pressed && touchLeft.isDown())) {
-    setMood(MOOD_DIZZY, 3200);
-    showPopup("HEHE! GUDGUDI!", 3000);
-    fxNotify(150);
+    if (tmapRun(TMAP[TM_COMBO])) fxNotify(150);
     touchLeft.cancel();
     touchRight.cancel();
     touchTop.cancel();
     return;
   }
 
-  // Top sensor
-  if (t.xlongStart) {                 // hold 2.5 s: purr
-    setMood(MOOD_HAPPY, 4500);
-    showPopup("PRRR... :)", 3000);
-    fxNotify(250);
-  } else if (t.longStart) setMood(MOOD_HAPPY, 3000);
-  if (t.clicks >= 3) {
-    setMood(MOOD_DIZZY, 3500);
-    showPopup("OUCH! MAT MARO!", 3500);
-  } else if (t.clicks == 2) {          // double tap: wink
-    setMood(MOOD_WINK, 2000);
-  } else if (t.clicks == 1) {
-    setMood(MOOD_SURPRISED, 1500);
+  // Page specific roles that stay fixed: notes (Left / Right single tap scroll), Pomodoro (Top single tap start / pause)
+  bool topSingleFixed = false, leftSingleFixed = false, rightSingleFixed = false;
+  if (G.homePage == 3) {
+    leftSingleFixed = rightSingleFixed = true;
+    if (l.clicks == 1) notesScroll(false);
+    if (r.clicks == 1) notesScroll(true);
+  } else if (G.homePage == 2) {
+    topSingleFixed = true;
+    if (t.clicks == 1) pageSelect(1);
   }
 
-  // Left sensor
-  if (l.clicks == 1) setMood(MOOD_LOOK_LEFT, 1500);
-  else if (l.clicks >= 2) setMood(MOOD_WINK, 2000);
-  if (l.longStart) {
-    setMood(MOOD_ANGRY, 2500);
-    showPopup("HAATH HATAO!", 2500);
-  }
-
-  // Right sensor
-  if (r.clicks == 1) setMood(MOOD_LOOK_RIGHT, 1500);
-  else if (r.clicks >= 2) setMood(MOOD_WHISTLE, 2500);
-  if (r.longStart) setMood(MOOD_TICKLE, 2000);
-  if (r.xlongStart) {
-    setMood(MOOD_ANGRY, 2500);
-    showPopup("DOOR RAHO!", 2500);
-  }
+  // Everything else follows the touch mapper (NVS "echo_tmap"). Three or more quick taps count as a double tap.
+  auto fire = [](const InputEvent& e, uint8_t sSingle, uint8_t sDouble, uint8_t sHold, bool singleFixed) {
+    bool did = false;
+    if (e.xlongStart) did |= tmapRun(TMAP[sHold]);
+    if (e.clicks == 1 && !singleFixed) did |= tmapRun(TMAP[sSingle]);
+    else if (e.clicks >= 2) did |= tmapRun(TMAP[sDouble]);
+    if (did && e.xlongStart) fxNotify(250);
+  };
+  fire(t, TM_TOP_SINGLE, TM_TOP_DOUBLE, TM_TOP_HOLD, topSingleFixed);
+  fire(l, TM_LEFT_SINGLE, TM_LEFT_DOUBLE, TM_LEFT_HOLD, leftSingleFixed);
+  fire(r, TM_RIGHT_SINGLE, TM_RIGHT_DOUBLE, TM_RIGHT_HOLD, rightSingleFixed);
 
   // Keep the pose while the finger stays on the sensor
   if (touchTop.isDown() && G.mood == MOOD_HAPPY) G.moodUntil = millis() + 1500;
@@ -505,6 +491,7 @@ void setup() {
 
   if (!LittleFS.begin(true)) Serial.println("LittleFS mount failed");
   schedLoad();
+  tmapLoad();
   telemInit();
 
   Wire.begin(PIN_SDA, PIN_SCL);

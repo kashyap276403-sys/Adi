@@ -890,6 +890,35 @@ static void execCommand(char* s) {
     respOk("TIME");
     return;
   }
+  if (startsCI(s, "TMAP:")) {
+    const char* a = s + 5;
+    if (eqCI(a, "GET")) {
+      char b[240];
+      int n = tmapJson(b, sizeof(b));
+      if (n <= 0 || bleMtu < (uint16_t)(n + 3)) return respErr("TMAP", "MTU");
+      bleSend(chCmd, (const uint8_t*)b, (size_t)n);
+      return;
+    }
+    if (busyFlash() || upOpen) return respErr("TMAP", "BUSY_OTA");
+    if (eqCI(a, "RESET")) {
+      if (!tmapReset()) return respErr("TMAP", "FAIL");
+      return respOk("TMAP", "RESET");
+    }
+    if (startsCI(a, "SET:")) {
+      char slot[20];
+      const char* sp = a + 4;
+      const char* colon = strchr(sp, ':');
+      if (!colon || (size_t)(colon - sp) >= sizeof(slot)) return respErr("TMAP", "BAD_ARG");
+      memcpy(slot, sp, (size_t)(colon - sp));
+      slot[colon - sp] = 0;
+      int si = tmapFindSlot(slot);
+      int ai = tmapFindAction(colon + 1);
+      if (si < 0 || ai < 0) return respErr("TMAP", "BAD_ARG");
+      if (!tmapSet(si, ai)) return respErr("TMAP", "FAIL");
+      return respOk("TMAP");
+    }
+    return respErr("TMAP", "BAD_ARG");
+  }
   if (startsCI(s, "MUS:")) {
     const char* a = s + 4;
     if (startsCI(a, "PLAY")) {

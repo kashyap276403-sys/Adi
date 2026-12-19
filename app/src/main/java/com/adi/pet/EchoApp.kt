@@ -13,6 +13,10 @@ import android.os.SystemClock
 import java.util.TimeZone
 import java.util.concurrent.CopyOnWriteArrayList
 
+/** The app secret (= BLE pairing passkey) of firmware 1.5.0 and newer. Firmware 1.4.0 and older use 849273: type that in the Connect tab to update them. */
+const val DEFAULT_SECRET = "276403"
+private const val OLD_SECRET = "849273"
+
 /** Passes every BLE event to all registered listeners (the screen and the background parts). */
 class ListenerMux : BleClient.Listener {
     private val all = CopyOnWriteArrayList<BleClient.Listener>()
@@ -169,6 +173,12 @@ class EchoApp : Application(), BleClient.Listener {
         ble = BleClient(this)
         ble.listener = mux
         mux.add(this)
+        // the saved secret is still the old default on an updated install: move it to the new PIN once
+        if (!prefs.getBoolean("pin_276403", false)) {
+            val cur = prefs.getString("secret", null)
+            if (cur == null || cur == OLD_SECRET) prefs.edit().putString("secret", DEFAULT_SECRET).apply()
+            prefs.edit().putBoolean("pin_276403", true).apply()
+        }
         music.setEnabled(prefs.getBoolean("msync", true))
         NowPlaying.observers.add(nowObserver)
     }
@@ -206,7 +216,7 @@ class EchoApp : Application(), BleClient.Listener {
         if (!prefs.getBoolean("auto", true)) return
         val addr = prefs.getString("last", null) ?: return
         val d = ble.deviceFor(addr) ?: return
-        ble.connectBackground(d, prefs.getString("secret", "849273") ?: "849273")
+        ble.connectBackground(d, prefs.getString("secret", DEFAULT_SECRET) ?: DEFAULT_SECRET)
     }
 
     /** Sends a command only if the pet is logged in (used by the notification mirror). */

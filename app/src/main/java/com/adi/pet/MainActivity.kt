@@ -99,6 +99,10 @@ class MainActivity : Activity(), BleClient.Listener {
     private var uploader: FileUploader? = null
     private lateinit var monitor: DeviceMonitor
     private lateinit var musicInfo: TextView
+    private lateinit var tmapInfo: TextView
+    private val tmapBtns = HashMap<String, TextView>()
+    private var tmapState: List<String> = emptyList()
+    private var tmapSynced = false
     private lateinit var musicBtn: TextView
     private val musicObs: () -> Unit = { updateMusicUi() }
     private var tel = Telemetry()
@@ -320,8 +324,8 @@ class MainActivity : Activity(), BleClient.Listener {
     private fun buildConnect(): View {
         val v = vbox()
         v.addView(section("App secret"))
-        v.addView(label("Same as the pairing passkey (849273). Android asks for the passkey once, in a system dialog.", 12f, DIM))
-        secretEdit = edit("App secret", prefs.getString("secret", "849273") ?: "849273")
+        v.addView(label("Same as the pairing passkey (276403). Android asks for the passkey once, in a system dialog. Pet still on firmware 1.4.0 or older? Type 849273 here to connect and update it.", 12f, DIM))
+        secretEdit = edit("App secret", prefs.getString("secret", DEFAULT_SECRET) ?: DEFAULT_SECRET)
         v.addView(secretEdit, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
         v.addView(section("Device"))
         v.addView(hbox(btn("Scan", ACCENT_BG) { startScan() }, btn("Disconnect") { prefs.edit().putBoolean("auto", false).apply(); ble.disconnect() }))
@@ -427,6 +431,33 @@ class MainActivity : Activity(), BleClient.Listener {
             if (app.ble.state == BleClient.State.AUTHED) app.musicStopMode() else toast("Connect to ECHO first")
             updateMusicUi()
         })
+
+        v.addView(section("Touch mapper"))
+        v.addView(label("Choose what each touch gesture does on ECHO. A change is saved on the pet at once and survives power-off. On the Pomodoro page Top single tap stays start / pause, on the notes page Left / Right single tap stay scroll.", 12f, DIM))
+        for (g in TouchMap.GROUPS) {
+            val rows = ArrayList<View>()
+            rows.add(label(g.title + "   " + g.gpio, 13f, ACCENT, bold = true))
+            for (s in g.slots) {
+                val b = btn("...") { pickTouchAction(g, s) }
+                tmapBtns[s.id] = b
+                rows.add(hbox(label(s.label, 13f, TXT), b))
+            }
+            v.addView(card(*rows.toTypedArray()))
+        }
+        tmapInfo = label("", 12f, DIM)
+        v.addView(tmapInfo)
+        v.addView(hbox(
+            btn("Sync from pet") { tmapSync() },
+            btn("Reset defaults", DANGER_BG) {
+                AlertDialog.Builder(this)
+                    .setTitle("Reset the touch actions?")
+                    .setMessage("All ten gestures go back to the factory reactions.")
+                    .setPositiveButton("Reset") { _, _ -> if (tmapReady()) cmd("TMAP:RESET") }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        ))
+        updateTmapUi()
 
         v.addView(section("Device monitor"))
         monitor = DeviceMonitor(
@@ -1335,8 +1366,63 @@ class MainActivity : Activity(), BleClient.Listener {
             if (streaming) stopStreamLoop()
             ota?.fail("Disconnected during the update, the pet keeps its old firmware")
         }
+        if (ble.state != BleClient.State.AUTHED) tmapSynced = false
+        updateTmapUi()
         updateMon()
         updateMusicUi()
+    }
+
+    // ------------------------------------------------------------------ Touch mapper (FW 1.5.0)
+    private fun tmapReady(): Boolean {
+        if (ble.state != BleClient.State.AUTHED) {
+            toast("Connect to ECHO first")
+            return false
+        }
+        if (!TouchMap.supported(status?.version)) {
+            toast("The touch mapper needs firmware 1.5.0 (Update tab)")
+            return false
+        }
+        return true
+    }
+
+    private fun tmapSync() {
+        if (tmapReady()) cmd("TMAP:GET")
+    }
+
+    private fun pickTouchAction(g: TouchMap.Group, s: TouchMap.Slot) {
+        if (!tmapReady()) return
+        val ids = TouchMap.ACTIONS.map { it.id }
+        val cur = ids.indexOf(tmapState.getOrNull(TouchMap.SLOT_IDS.indexOf(s.id)) ?: "")
+        AlertDialog.Builder(this)
+            .setTitle(g.title + ": " + s.label)
+            .setSingleChoiceItems(TouchMap.ACTIONS.map { it.label }.toTypedArray(), cur) { d, which ->
+                d.dismiss()
+                val c = TouchMap.setCommand(s.id, ids[which]) ?: return@setSingleChoiceItems
+                val next = tmapState.toMutableList()
+                val i = TouchMap.SLOT_IDS.indexOf(s.id)
+                if (next.size == TouchMap.SLOT_IDS.size) {
+                    next[i] = ids[which]
+                    tmapState = next
+                    updateTmapUi()
+                }
+                cmd(c)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun updateTmapUi() {
+        if (!::tmapInfo.isInitialized) return
+        for ((i, id) in TouchMap.SLOT_IDS.withIndex()) {
+            val a = tmapState.getOrNull(i)
+            tmapBtns[id]?.text = if (a == null) "-" else TouchMap.label(a) + "  \u25BE"
+        }
+        tmapInfo.text = when {
+            ble.state != BleClient.State.AUTHED -> "Connect to ECHO to read and change the touch actions."
+            !TouchMap.supported(status?.version) -> "Needs firmware 1.5.0 (Update tab)."
+            tmapState.isEmpty() -> "Reading from the pet..."
+            else -> "Saved on the pet."
+        }
     }
 
     // ------------------------------------------------------------------ Music sync (FW 1.4.0)
@@ -1415,6 +1501,18 @@ class MainActivity : Activity(), BleClient.Listener {
     override fun onRssi(rssi: Int) = renderStatus()
 
     override fun onCmd(text: String) {
+        if (text.startsWith("TMAP:")) {   // the pet's touch map
+            addLog("< touch map")
+            TouchMap.parse(text)?.let {
+                tmapState = it
+                updateTmapUi()
+            }
+            return
+        }
+        if (text == "OK:TMAP:RESET") {
+            cmd("TMAP:GET")
+            return
+        }
         if (!text.startsWith("OK:MON")) addLog("< $text")   // the 5 s keep-alive would flood the log
         uploader?.onMessage(text)
         when {
@@ -1433,12 +1531,17 @@ class MainActivity : Activity(), BleClient.Listener {
             text.startsWith("EVT:CLEAN_DONE") -> { toast("Old slot erased"); ble.command("GET_STORAGE") }
             text.startsWith("EVT:CLEAN_FAIL") -> toast("Erasing the old slot failed")
             text.startsWith("EVT:WIFI_ON") || text.startsWith("OK:WIFI_ON") ->
-                wifiInfo.text = "Wi-Fi ON\nNetwork   ECHO-BOT\nPassword  Echo#8492\nAddress   192.168.4.1\n" +
+                wifiInfo.text = "Wi-Fi ON\nNetwork   ECHO-BOT\nPassword  @alok1122\nAddress   192.168.4.1\n" +
                     "Update    POST the .bin to /update\n          header X-OTA-Key: ECHO_OTA_2026"
             text.startsWith("EVT:WIFI_OFF") || text.startsWith("OK:WIFI_OFF") -> wifiInfo.text = "Wi-Fi is off"
             text.startsWith("ERR:") -> {
                 val p = text.split(":")
                 val what = p.getOrElse(2) { "command" }
+                if (what == "TMAP") {
+                    toast("Touch map: " + p.getOrElse(1) { "error" })
+                    if (ble.state == BleClient.State.AUTHED) cmd("TMAP:GET")   // show what the pet really has
+                    return
+                }
                 if (what == "MUS" || (what == "CMD" && p.getOrNull(1) == "UNKNOWN" && System.currentTimeMillis() - (application as EchoApp).lastMusSent < 3000)) {
                     updateMusicUi()   // handled by the background sync (busy, or an older firmware); no toast for the automatic sends
                     return
@@ -1462,6 +1565,11 @@ class MainActivity : Activity(), BleClient.Listener {
         status = s
         if (s.version.isNotEmpty() && verEdit.text.toString() == "1.0.0") verEdit.setText(s.version)
         renderStatus()
+        if (!tmapSynced && ble.state == BleClient.State.AUTHED && TouchMap.supported(s.version)) {
+            tmapSynced = true
+            cmd("TMAP:GET")
+        }
+        updateTmapUi()
         updateMon()
     }
 

@@ -48,6 +48,7 @@
 #define MULTICLICK_MS        350UL
 #define TOUCH_LONG_MS        800UL
 #define TOUCH_XLONG_MS       2500UL
+#define TOUCH_HOLD_MS        2000UL   // "hold" gesture of the touch mapper
 #define BTN1_LONG_MS         1500UL
 #define BTN2_LONG_MS         2500UL
 #define YAWN_AFTER_MS        90000UL
@@ -59,9 +60,9 @@
 #define BLE_NAME          "ECHO-BOT"
 #define BLE_SERVICE_UUID  "4fafc201-1fb5-459e-8fcc-c5c9c331914b"
 #define BLE_CHAR_UUID     "beb5483e-36e1-4688-b7f5-ea07361b26a8"
-#define ECHO_PIN_CODE     "849273"
+#define ECHO_PIN_CODE     "276403"
 #define AP_SSID           "ECHO-BOT"
-#define AP_PASS           "Echo#8492"
+#define AP_PASS           "@alok1122"
 #define OTA_KEY           "ECHO_OTA_2026"
 
 // ---------- App link (BLE protocol, see docs/BLE_API_SPEC.md) ----------
@@ -72,8 +73,8 @@
 #define APP_STRM_UUID     "a1d1c0de-0005-4e7b-9a30-5d3b0c9e1a00"   // write no response
 #define APP_OCTL_UUID     "a1d1c0de-0006-4e7b-9a30-5d3b0c9e1a00"   // write + notify
 #define APP_ODAT_UUID     "a1d1c0de-0007-4e7b-9a30-5d3b0c9e1a00"   // write no response
-#define FW_VERSION        "1.4.0"
-#define BLE_PASSKEY       849273UL          // pairing passkey, same as ECHO_PIN_CODE
+#define FW_VERSION        "1.5.0"
+#define BLE_PASSKEY       276403UL          // pairing passkey, same as ECHO_PIN_CODE
 #define APP_SECRET        ECHO_PIN_CODE     // app level AUTH:<secret>
 #define BAT_MIN_WIFI_PCT  10
 #define STREAM_TIMEOUT_MS 2000UL
