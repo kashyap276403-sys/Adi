@@ -9,6 +9,7 @@
 #include "faces.h"
 #include "menu.h"
 #include "network_ota.h"
+#include "boot_anim.h"
 #include "proto.h"
 
 static Adafruit_SSD1306 display(SCREEN_W, SCREEN_H, &Wire, -1);
@@ -501,17 +502,18 @@ void setup() {
     display.setTextWrap(false);
     display.clearDisplay();
     display.setTextColor(SSD1306_WHITE);
-    bool logo = false;   // custom boot logo: /boot.bin, one 1024-byte frame
+    bool logo = false;   // custom boot logo: /boot.bin, one 1024-byte frame (uploaded from the app) wins over the animation
     File lf = LittleFS.open("/boot.bin", "r");
     if (lf && lf.size() == 1024) logo = (lf.read(display.getBuffer(), 1024) == 1024);
     if (lf) lf.close();
-    if (!logo) centerText(display, "ECHO OS", 24, 2);
-    display.display();
     if (logo) {
+      display.display();
       for (int i = 0; i < 24; i++) {   // about 1.2 s
         esp_task_wdt_reset();
         delay(50);
       }
+    } else if (!G.battCutoff) {
+      playEchoBootAnimation(display);   // orb, laser sweep, ECHO logo, collapse; leaves a black screen for the idle eyes
     }
   } else {
     Serial.println("SSD1306 init failed");

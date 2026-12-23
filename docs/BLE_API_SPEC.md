@@ -340,3 +340,7 @@ Actions: `NONE`, `NEXT_PAGE`, `PREV_PAGE`, `MOOD_HAPPY`, `MOOD_WINK`, `MOOD_ANGR
 
 Rules: the mapper works on every home page. Fixed page roles win over their slot: on the Pomodoro page Top single tap = start / pause, on the notes page Left / Right single tap = scroll. A touch on a sleeping (dimmed) pet only wakes it, like on a dark screen. In music mode `NEXT_PAGE`, `PREV_PAGE` and `SHOW_CLOCK` leave music mode. Not mapped any more: Top triple tap (was dizzy) and the 0.8 s "long" reactions; hold is now 2 s.
 `PIN:` commands exist only on the legacy wake service. The main protocol authenticates once with `AUTH:<secret>`.
+
+## 18. Boot animation (firmware 1.5.x)
+
+`boot_anim.h` provides `playEchoBootAnimation(Adafruit_SSD1306&)`: orb + pulse ring, laser/diagonal sweep with sparks, then E-C-H-O slide-lock with `OS v<major.minor>` (from `FW_VERSION`) and a loading pulse bar (about 2.7 s, time based). It ends with a collapse to black; the normal idle eyes then start from `loop()`. A custom `/boot.bin` uploaded from the app still takes priority. No pinout, PIN or Wi-Fi changes.
