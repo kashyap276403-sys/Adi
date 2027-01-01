@@ -845,6 +845,57 @@ static void execCommand(char* s) {
     statusDirty = true;
     return;
   }
+  if (startsCI(s, "EMO:")) {                       // EMO:<NAME>[:seconds]  one of the 15 emotions, EMO:OFF back to normal
+    if (G.streaming) return respErr("EMO", "BUSY_STREAM");
+    if (busyFlash()) return respErr("EMO", "BUSY_OTA");
+    char nm[16];
+    uint32_t secs = 60;                           // held for a minute unless told otherwise (0 = about a day)
+    const char* a = s + 4;
+    const char* colon = strchr(a, ':');
+    size_t n = colon ? (size_t)(colon - a) : strlen(a);
+    if (n == 0 || n >= sizeof(nm)) return respErr("EMO", "BAD_ARG");
+    memcpy(nm, a, n);
+    nm[n] = 0;
+    if (colon) {
+      char* end = nullptr;
+      long v = strtol(colon + 1, &end, 10);
+      if (end == colon + 1 || *end || v < 0 || v > 86400) return respErr("EMO", "BAD_ARG");
+      secs = v == 0 ? 86400UL : (uint32_t)v;
+    }
+    if (eqCI(nm, "OFF")) {
+      G.mood = MOOD_IDLE;
+      respOk("EMO", "OFF");
+      statusDirty = true;
+      return;
+    }
+    int idx = emoFind(nm);
+    if (idx < 0) return respErr("EMO", "BAD_ARG");
+    wakeUp();
+    screen = SCR_HOME;
+    setMood((Mood)(MOOD_E_ANGRY + idx), secs * 1000UL);
+    respOk("EMO", EMO_NAMES[idx]);
+    statusDirty = true;
+    return;
+  }
+  if (startsCI(s, "BRIGHT:")) {                    // BRIGHT:<5-100>  OLED brightness in percent
+    char* end = nullptr;
+    long v = strtol(s + 7, &end, 10);
+    if (end == s + 7 || *end || v < 5 || v > 100) return respErr("BRIGHT", "BAD_ARG");
+    G.userContrast = (uint8_t)(16 + (v * (0xCF - 16)) / 100);
+    if (otaDisplay && !G.dimmed && !G.screenOff) {
+      otaDisplay->ssd1306_command(SSD1306_SETCONTRAST);
+      otaDisplay->ssd1306_command(G.userContrast);
+    }
+    respOk("BRIGHT", s + 7);
+    return;
+  }
+  if (eqCI(s, "BOOT")) {                           // replay the boot animation (the main loop plays it)
+    if (G.streaming) return respErr("BOOT", "BUSY_STREAM");
+    if (busyFlash()) return respErr("BOOT", "BUSY_OTA");
+    G.bootReplay = true;
+    respOk("BOOT");
+    return;
+  }
   if (startsCI(s, "MODE:")) {
     if (G.streaming) return respErr("MODE", "BUSY_STREAM");
     if (busyFlash()) return respErr("MODE", "BUSY_OTA");
@@ -1266,7 +1317,7 @@ class AppServerCb : public NimBLEServerCallbacks {
     authed = false;
     bleConnected = true;
     G.bleLink = true;
-    s->updateConnParams(d->conn_handle, 12, 24, 0, 300);   // 15-30 ms interval for OTA and stream throughput
+    s->updateConnParams(d->conn_handle, 6, 12, 0, 300);   // 7.5-15 ms interval: commands feel instant, OTA and stream stay fast
   }
   void onDisconnect(NimBLEServer* s) override {
     (void)s;

@@ -23,6 +23,7 @@ import android.provider.OpenableColumns
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -40,6 +41,17 @@ class MainActivity : Activity(), BleClient.Listener {
         const val REQ_ANIM = 43
         const val REQ_VIDEO = 44
         const val REQ_GIF = 45
+        // pages: the 3 tabs first, then the screens that open from Settings (or from the GIF tab)
+        val SENSOR_OFF: Int = android.graphics.Color.parseColor("#1B2333")
+        val SENSOR_IDLE: Int = android.graphics.Color.parseColor("#3A4760")
+        const val PG_HOME = 0
+        const val PG_GIF = 1
+        const val PG_SET = 2
+        const val PG_MORE = 3        // old Control tab: mood, timer, music, touch mapper, routine, notifications
+        const val PG_STREAM = 4      // old Stream tab: draw pad, video, ZIP, live text, now playing
+        const val PG_STORAGE = 5
+        const val PG_UPDATE = 6
+        const val PG_CONNECT = 7
     }
 
     private lateinit var ble: BleClient
@@ -51,6 +63,11 @@ class MainActivity : Activity(), BleClient.Listener {
 
     // views
     private lateinit var barText: TextView
+    private lateinit var pill: StatusPill
+    private var rssiNow = 0
+    private var lastState = BleClient.State.IDLE
+    private var linkLost = false                 // the link dropped by itself: the pill says "Reconnecting..."
+    private var brightSent = false
     private lateinit var content: FrameLayout
     private val pages = ArrayList<View>()
     private val tabs = ArrayList<TextView>()
@@ -89,7 +106,7 @@ class MainActivity : Activity(), BleClient.Listener {
     private var frameIdx = 0
     private var playing = false
     private var pendingPlay = false
-    private var playFps = 15
+    private var playFps = 10        // GIFs play at 8-12 fps over BLE: the pet never overflows or drops frames
     private var lastAdv = 0L
     private var rowsMsb = true
     private var pagesNative = false     // frames already in the pet's page layout (pictures), the rows/MSB switch must not touch them
@@ -167,38 +184,50 @@ class MainActivity : Activity(), BleClient.Listener {
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(BG)
 
-        // header: product name and live connection line
+        // header: product name on the left, live connection pill on the right
         val title = label("ECHO OS", 22f, TXT, bold = true)
         title.letterSpacing = 0.12f
         title.setShadowLayer(dp(12).toFloat(), 0f, 0f, ACCENT)
         barText = label("Not connected", 12f, DIM)
-        val head = vbox()
+        barText.maxLines = 1
+        val titleCol = vbox()
+        titleCol.addView(title)
+        titleCol.addView(barText)
+        pill = StatusPill(this)
+        pill.setOnClickListener { onPillTap() }
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
         head.setPadding(dp(20), dp(36), dp(20), dp(8))
-        head.addView(title)
-        head.addView(barText)
+        head.addView(titleCol, LinearLayout.LayoutParams(0, WRAP, 1f))
+        head.addView(pill, LinearLayout.LayoutParams(WRAP, WRAP))
 
         content = FrameLayout(this)
-        pages.add(scroll(buildConnect()))
-        pages.add(scroll(buildControl()))
-        pages.add(scroll(buildStream()))
-        pages.add(scroll(buildStorage()))
-        pages.add(scroll(buildUpdate()))
+        // 3 tabs (Control, GIF and Emoji, Settings) and the screens that open from them; nothing was removed
+        pages.add(scroll(buildHome()))
+        pages.add(scroll(buildGif()))
+        pages.add(scroll(buildSettings()))
+        pages.add(scroll(sub("More controls", PG_SET, buildControl())))
+        pages.add(scroll(sub("Draw, video, ZIP and live text", PG_GIF, buildStream())))
+        pages.add(scroll(sub("Storage and files", PG_SET, buildStorage())))
+        pages.add(scroll(sub("Firmware update", PG_SET, buildUpdate())))
+        pages.add(scroll(sub("Pairing and log", PG_SET, buildConnect())))
         for (p in pages) {
             p.visibility = View.GONE
             content.addView(p, FrameLayout.LayoutParams(MATCH, MATCH))
         }
 
         // floating glass tab bar
-        val names = listOf("Connect", "Control", "Stream", "Storage", "Update")
+        val names = listOf("Control", "GIF & Emoji", "Settings")
         val bar = LinearLayout(this)
         bar.orientation = LinearLayout.HORIZONTAL
         bar.background = glass(26)
         bar.setPadding(dp(6), dp(6), dp(6), dp(6))
         bar.glow(ACCENT, 8)
         for ((i, n) in names.withIndex()) {
-            val t = label(n, 12f, DIM, bold = true)
+            val t = label(n, 13f, DIM, bold = true)
             t.gravity = Gravity.CENTER
-            t.setPadding(0, dp(11), 0, dp(11))
+            t.setPadding(0, dp(14), 0, dp(14))
             t.pressScale()
             t.setOnClickListener { showPage(i) }
             tabs.add(t)
@@ -209,8 +238,9 @@ class MainActivity : Activity(), BleClient.Listener {
         root.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f))
         root.addView(bar, LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(14), dp(6), dp(14), dp(14)) })
         setContentView(root)
-        showPage(0)
+        showPage(PG_HOME)
         renderStatus()
+        updatePill()
         NowPlaying.onChange = { updateNpUi() }
         NowPlaying.observers.add(musicObs)
         if (ble.state != BleClient.State.IDLE) {   // the background link is already up: show it right away
@@ -221,6 +251,9 @@ class MainActivity : Activity(), BleClient.Listener {
 
     override fun onPause() {
         resumed = false
+        (application as EchoApp).autoLink.foreground = false
+        (application as EchoApp).autoLink.onChange = null
+        stopPreview()
         updateMon()                  // telemetry pauses in the background (the pet stops after its lease anyway)
         super.onPause()
     }
@@ -228,6 +261,11 @@ class MainActivity : Activity(), BleClient.Listener {
     override fun onResume() {
         super.onResume()
         resumed = true
+        val echo = application as EchoApp
+        echo.autoLink.foreground = true                       // screen open: retries stay fast (1.5 - 3 s)
+        echo.autoLink.onChange = { updatePill() }
+        updatePill()
+        if (currentPage == PG_GIF) startPreview()
         updateMon()
         updateMusicUi()
         updateNpUi()                 // the user may just have allowed notification access
@@ -248,6 +286,32 @@ class MainActivity : Activity(), BleClient.Listener {
         (application as EchoApp).mux.remove(this)
         if (!prefs.getBoolean("bg", true)) ble.disconnect()   // with the background link on, ECHO stays connected
         super.onDestroy()
+    }
+
+    /** A screen that opens from a tab: a back row on top, the old content below. */
+    private fun sub(title: String, parent: Int, inner: View): View {
+        val v = vbox()
+        val back = label("\u2039  $title", 17f, ACCENT, bold = true)
+        back.setPadding(dp(4), dp(8), dp(16), dp(10))
+        back.setOnClickListener { showPage(parent) }
+        v.addView(back)
+        v.addView(inner)
+        return v
+    }
+
+    private fun tabOf(page: Int): Int = when (page) {
+        PG_HOME -> 0
+        PG_GIF, PG_STREAM -> 1
+        else -> 2
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        when (currentPage) {
+            PG_STREAM -> showPage(PG_GIF)
+            PG_MORE, PG_STORAGE, PG_UPDATE, PG_CONNECT -> showPage(PG_SET)
+            else -> @Suppress("DEPRECATION") super.onBackPressed()
+        }
     }
 
     private fun scroll(v: View): ScrollView {
@@ -289,10 +353,15 @@ class MainActivity : Activity(), BleClient.Listener {
         }
         currentPage = i
         updateMon()
+        if (i == PG_GIF) startPreview() else stopPreview()
+        if (i == PG_HOME) updateHomeUi()
+        if (i == PG_SET) updateSettingsUi()
+        if (i == PG_CONNECT && prefs.getString("last", null) == null && hasPermissions() && ble.isBluetoothOn() && ble.state == BleClient.State.IDLE) startScan()
+        val activeTab = tabOf(i)
         for ((k, t) in tabs.withIndex()) {
-            val on = k == i
+            val on = k == activeTab
             t.setTextColor(if (on) ACCENT else DIM)
-            t.background = if (on) glass(20, ACCENT_BG, Color.parseColor("#9922D3EE")) else null
+            t.background = if (on) glass(20, ACCENT_BG, Color.parseColor("#9900E5FF")) else null
             t.setShadowLayer(if (on) dp(8).toFloat() else 0f, 0f, 0f, ACCENT)
         }
     }
@@ -301,7 +370,7 @@ class MainActivity : Activity(), BleClient.Listener {
 
     private fun authed(): Boolean {
         if (ble.state != BleClient.State.AUTHED) {
-            toast("Connect to ECHO-BOT first (Connect tab)")
+            toast("ECHO is not connected: tap the status pill at the top")
             return false
         }
         return true
@@ -397,19 +466,533 @@ class MainActivity : Activity(), BleClient.Listener {
 
     private fun reconnectLast() {
         if (!hasPermissions()) { requestPermissions(permissionsNeeded(), 1); return }
-        val addr = prefs.getString("last", null)
-        val d = if (addr != null) ble.deviceFor(addr) else null
-        if (d == null) toast("No previous device, scan first") else connectTo(d)
+        if (!(application as EchoApp).autoLink.reconnectNow()) toast("No previous device, scan first")
     }
 
     private fun forgetLast() {
-        val addr = prefs.getString("last", null)
-        val d = if (addr != null) ble.deviceFor(addr) else null
-        if (d != null && ble.forgetBond(d)) toast("Pairing removed, also remove it in system Bluetooth settings if scan still fails")
+        if ((application as EchoApp).forgetDevice()) toast("Pairing removed, also remove it in system Bluetooth settings if scan still fails")
         else toast("Could not remove pairing, remove it in system Bluetooth settings")
+        updateSettingsUi()
+        updatePill()
     }
 
-    // ------------------------------------------------------------------ Control tab
+    // ------------------------------------------------------------------ Status pill
+    private fun updatePill() {
+        if (!::pill.isInitialized) return
+        val echo = application as EchoApp
+        val retrying = echo.autoLink.retrying || linkLost
+        val p = PillLogic.of(ble.state, retrying, prefs.getString("last", null) != null, ble.authFailed, ble.isBluetoothOn())
+        pill.setPill(p)
+    }
+
+    /** One tap on the pill: connect right now (skips the waiting), or open pairing when no ECHO is remembered. */
+    private fun onPillTap() {
+        if (!hasPermissions()) { requestPermissions(permissionsNeeded(), 1); return }
+        if (!ble.isBluetoothOn()) { toast("Turn Bluetooth on first"); return }
+        when (ble.state) {
+            BleClient.State.AUTHED -> toast("Connected to ECHO")
+            BleClient.State.BONDING -> toast("Pairing: confirm on the phone if it asks")
+            else -> {
+                val echo = application as EchoApp
+                if (ble.authFailed) { showPage(PG_CONNECT); toast("Wrong PIN: check the app secret (default 276403)"); return }
+                if (echo.autoLink.reconnectNow()) toast("Connecting to ECHO...")
+                else { showPage(PG_CONNECT); startScan() }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Control (home) tab
+    private lateinit var miniOled: OledView
+    private lateinit var miniInfo: TextView
+    private val emoTiles = LinkedHashMap<String, LinearLayout>()
+    private var activeEmo: String? = null
+    private var cycleOn = false
+    private var cycleIdx = 0
+    private lateinit var cycleBtn: Button
+    private var emoFrames = ByteArray(0)
+    private val idleFrame: ByteArray by lazy { Emotions.idleFrame() }
+
+    private fun loadEmoFrames() {
+        if (emoFrames.isNotEmpty()) return
+        emoFrames = try { resources.openRawResource(R.raw.emo_previews).use { it.readBytes() } } catch (e: Exception) { ByteArray(0) }
+    }
+
+    private fun emoFrame(name: String?): ByteArray? {
+        val i = Emotions.indexOf(name)
+        return if (i < 0) null else Emotions.frame(emoFrames, i)
+    }
+
+    private fun buildHome(): View {
+        val v = vbox()
+        loadEmoFrames()
+        miniOled = OledView(this)
+        miniInfo = label("", 12f, DIM, mono = true)
+        v.addView(section("ECHO right now"))
+        val live = card(miniOled, miniInfo)
+        live.glow(ACCENT, 6)
+        (miniInfo.layoutParams as LinearLayout.LayoutParams).topMargin = dp(8)
+        v.addView(live)
+        v.addView(section("Emotions"))
+        for (row in Emotions.ALL.chunked(3)) {
+            val cells = ArrayList<View>()
+            for (e in row) cells.add(emoTile(e))
+            while (cells.size < 3) cells.add(View(this))
+            v.addView(hbox(*cells.toTypedArray()))
+        }
+        cycleBtn = btn("Auto cycle: off") { toggleCycle() }
+        v.addView(hbox(btn("Normal eyes", ACCENT_BG) { cycleStop(); normalEyes() }, cycleBtn))
+        updateHomeUi()
+        return v
+    }
+
+    private fun emoTile(e: Emotions.Emo): View {
+        val icon = label(e.icon, 26f, TXT)
+        icon.gravity = Gravity.CENTER
+        val name = label(e.name.substring(0, 1) + e.name.substring(1).lowercase(), 11f, TXT, bold = true)
+        name.gravity = Gravity.CENTER
+        name.maxLines = 1
+        val t = LinearLayout(this)
+        t.orientation = LinearLayout.VERTICAL
+        t.gravity = Gravity.CENTER
+        t.setPadding(dp(2), dp(12), dp(2), dp(12))
+        t.minimumHeight = dp(86)
+        t.addView(icon, LinearLayout.LayoutParams(MATCH, WRAP))
+        t.addView(name, LinearLayout.LayoutParams(MATCH, WRAP))
+        t.background = glass(16)
+        t.pressScale()
+        t.setOnClickListener { cycleStop(); sendEmo(e.name) }
+        emoTiles[e.name] = t
+        return t
+    }
+
+    private fun emoOk(): Boolean {
+        if (!authed()) return false
+        val ver = status?.version ?: ""
+        if (ver.isNotEmpty() && !Emotions.supported(ver)) {
+            toast("The 15 emotions need firmware 1.6.0: update ECHO (Settings > Firmware update)")
+            return false
+        }
+        return true
+    }
+
+    private fun sendEmo(name: String) {
+        if (!emoOk()) return
+        activeEmo = name
+        ble.command(Emotions.command(name))
+        updateHomeUi()
+    }
+
+    /** Back to the pet's own eyes. MOOD:IDLE works on every firmware version. */
+    private fun normalEyes() {
+        if (!authed()) return
+        activeEmo = null
+        ble.command("MOOD:IDLE")
+        updateHomeUi()
+    }
+
+    private fun toggleCycle() {
+        if (cycleOn) { cycleStop(); return }
+        if (!emoOk()) return
+        cycleOn = true
+        cycleBtn.text = "Auto cycle: on"
+        h.removeCallbacks(cycleTick)
+        h.post(cycleTick)
+    }
+
+    private fun cycleStop() {
+        cycleOn = false
+        h.removeCallbacks(cycleTick)
+        if (::cycleBtn.isInitialized) cycleBtn.text = "Auto cycle: off"
+    }
+
+    private val cycleTick = object : Runnable {
+        override fun run() {
+            if (!cycleOn) return
+            if (ble.state != BleClient.State.AUTHED) { cycleStop(); return }
+            if (!streaming) {
+                val e = Emotions.ALL[cycleIdx % Emotions.ALL.size]
+                cycleIdx++
+                activeEmo = e.name
+                ble.command(Emotions.command(e.name))
+                updateHomeUi()
+            }
+            h.postDelayed(this, 3500)
+        }
+    }
+
+    private fun updateHomeUi() {
+        if (!::miniOled.isInitialized) return
+        val connected = ble.state == BleClient.State.AUTHED
+        miniOled.dimmed = !connected
+        miniOled.setFrame(emoFrame(activeEmo) ?: idleFrame)
+        val s = status
+        miniInfo.text = if (!connected) "Not connected: tap the pill above" else buildString {
+            append("showing  ").append(activeEmo ?: (s?.mood?.lowercase() ?: "idle")).append('\n')
+            if (s != null) {
+                append("battery ").append(if (s.battery >= 0) "${s.battery}%" else "n/a")
+                if (rssiNow != 0) append("   signal ").append(rssiNow).append(" dBm")
+                append("   FW ").append(s.version)
+            }
+        }
+        for ((n, t) in emoTiles) {
+            val on = n == activeEmo && connected
+            t.background = if (on) glass(16, ACCENT_BG, ACCENT) else glass(16)
+            if (on) t.glow(ACCENT, 8) else t.elevation = 0f
+        }
+    }
+
+    // ------------------------------------------------------------------ GIF and Emoji tab
+    private lateinit var gifPreview: OledView
+    private lateinit var gifPreviewInfo: TextView
+    private lateinit var gifBar: ProgressBar
+    private lateinit var gifStatus: TextView
+    private lateinit var gifFpsText: TextView
+    private lateinit var gifFpsBar: SeekBar
+    private lateinit var brightText: TextView
+    private lateinit var brightBar: SeekBar
+    private lateinit var gifSendBtn: Button
+    private lateinit var gifDitherBtn: Button
+    private var previewGif = false                 // true: the preview box plays the converted GIF, false: it shows an emoji
+    private var previewRunning = false
+
+    private fun buildGif(): View {
+        val v = vbox()
+        loadEmoFrames()
+        v.addView(section("Preview  (128 x 64 as on ECHO)"))
+        gifPreview = OledView(this)
+        gifPreviewInfo = label("Tap an emoji or pick a GIF", 12f, DIM, mono = true)
+        gifPreview.setFrame(idleFrame)
+        val pc = card(gifPreview, gifPreviewInfo)
+        pc.glow(ACCENT, 6)
+        (gifPreviewInfo.layoutParams as LinearLayout.LayoutParams).topMargin = dp(8)
+        v.addView(pc)
+
+        v.addView(section("Emoji gallery"))
+        v.addView(label("Tap one: ECHO changes at once. Only a short text command is sent, no picture data.", 12f, DIM))
+        for (row in Emotions.ALL.chunked(3)) {
+            val cells = ArrayList<View>()
+            for (e in row) cells.add(emojiThumb(e))
+            while (cells.size < 3) cells.add(View(this))
+            v.addView(hbox(*cells.toTypedArray()))
+        }
+
+        v.addView(section("GIF"))
+        v.addView(label("The GIF is shrunk to 128 x 64, turned into clean black and white (1 bit) on the phone and then sent at a steady 8-12 frames per second.", 12f, DIM))
+        gifDitherBtn = btn(if (ditherVideo) "Dither: on" else "Dither: off") { toggleDither() }
+        v.addView(hbox(btn("Pick / convert GIF", ACCENT_BG) { pickFile(REQ_GIF, "image/*") }, gifDitherBtn))
+        gifBar = progress()
+        gifStatus = label("Nothing loaded", 12f, DIM)
+        v.addView(gifBar, LinearLayout.LayoutParams(MATCH, dp(10)).apply { topMargin = dp(8) })
+        v.addView(gifStatus)
+
+        gifFpsText = label("", 12f, DIM)
+        gifFpsBar = SeekBar(this)
+        tint(gifFpsBar)
+        gifFpsBar.max = 4                          // 8 .. 12 fps
+        gifFpsBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (!fromUser) return
+                playFps = 8 + progress
+                fpsBar.progress = playFps - 8
+                fpsText.text = "FPS: $playFps"
+                syncGifSliders()
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        v.addView(gifFpsText, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
+        v.addView(gifFpsBar)
+
+        brightText = label("", 12f, DIM)
+        brightBar = SeekBar(this)
+        tint(brightBar)
+        brightBar.max = 95                         // 5 .. 100 %
+        brightBar.progress = prefs.getInt("bright", 100) - 5
+        brightBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                brightText.text = "Screen brightness: ${progress + 5}%"
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) { sendBrightness(brightBar.progress + 5) }
+        })
+        brightText.text = "Screen brightness: ${brightBar.progress + 5}%"
+        v.addView(brightText, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
+        v.addView(brightBar)
+
+        gifSendBtn = btn("Send to ECHO", ACCENT_BG) { gifSend() }
+        v.addView(gifSendBtn, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) })
+        v.addView(hbox(btn("STOP") { gifStop() }, btn("CLEAR", DANGER_BG) { gifClear() }))
+        v.addView(btn("More: draw pad, video, ZIP, live text  \u203A") { showPage(PG_STREAM) })
+        syncGifSliders()
+        return v
+    }
+
+    private fun emojiThumb(e: Emotions.Emo): View {
+        val o = OledView(this)
+        o.integerScale = false
+        o.setFrame(emoFrame(e.name))
+        val n = label(e.name.substring(0, 1) + e.name.substring(1).lowercase(), 10f, TXT, bold = true)
+        n.gravity = Gravity.CENTER
+        n.maxLines = 1
+        val t = LinearLayout(this)
+        t.orientation = LinearLayout.VERTICAL
+        t.setPadding(dp(5), dp(5), dp(5), dp(5))
+        t.background = glass(12)
+        t.addView(o, LinearLayout.LayoutParams(MATCH, WRAP))
+        t.addView(n, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(3) })
+        t.pressScale()
+        t.setOnClickListener { selectEmoji(e) }
+        return t
+    }
+
+    private fun selectEmoji(e: Emotions.Emo) {
+        previewGif = false
+        gifPreview.setFrame(emoFrame(e.name))
+        if (ble.state == BleClient.State.AUTHED) {
+            gifPreviewInfo.text = "Emoji  ${e.name}\nsent to ECHO"
+            cycleStop()
+            sendEmo(e.name)
+        } else {
+            gifPreviewInfo.text = "Emoji  ${e.name}\npreview only: ECHO is not connected"
+        }
+    }
+
+    private fun syncGifSliders() {
+        if (!::gifFpsBar.isInitialized) return
+        gifFpsBar.progress = (playFps - 8).coerceIn(0, 4)
+        gifFpsText.text = "Speed: $playFps fps" + if (playFps > 12) "  (more than 12 fps can drop frames over Bluetooth)" else ""
+    }
+
+    private fun sendBrightness(pct: Int) {
+        prefs.edit().putInt("bright", pct).apply()
+        if (ble.state != BleClient.State.AUTHED) { toast("Saved: applied when ECHO connects"); return }
+        val ver = status?.version ?: ""
+        if (ver.isNotEmpty() && !Emotions.supported(ver)) { toast("Brightness needs firmware 1.6.0"); return }
+        ble.command("BRIGHT:$pct")
+    }
+
+    /** Conversion progress while a GIF is prepared, then the playback position while it runs on ECHO. */
+    private fun updateGifUi() {
+        if (!::gifBar.isInitialized) return
+        when {
+            converter != null -> {
+                gifBar.progress = vidBar.progress
+                gifStatus.text = vidText.text
+            }
+            frames.isEmpty() -> {
+                gifBar.progress = 0
+                gifStatus.text = if (vidText.text.isNotEmpty() && vidText.text != "Nothing loaded") vidText.text else "Nothing loaded"
+            }
+            streaming && playing && src != Src.PAD -> {
+                gifBar.progress = if (frames.size > 1) frameIdx * 100 / (frames.size - 1) else 100
+                gifStatus.text = "Playing on ECHO: frame ${frameIdx + 1} / ${frames.size} at $playFps fps"
+            }
+            else -> {
+                gifBar.progress = 100
+                gifStatus.text = "$playName: ${frames.size} frames ready"
+            }
+        }
+        gifSendBtn.text = if (streaming && playing && src != Src.PAD) "Send again from the start" else "Send to ECHO"
+    }
+
+    private fun gifSend() {
+        if (frames.isEmpty()) { toast("Pick a GIF first"); return }
+        if (!authed()) return
+        cycleStop()
+        frameIdx = 0
+        if (streaming && playing) { frameDirty = true; lastAdv = System.currentTimeMillis(); updatePlayUi(false); return }
+        playing = false
+        togglePlay()                                   // starts the stream, playback begins when ECHO confirms
+    }
+
+    private fun gifStop() {
+        if (streaming) {
+            ble.command("STREAM_STOP")
+            stopStreamLoop()
+        } else {
+            stopPlayer()
+        }
+        updateGifUi()
+    }
+
+    /** Stop and forget the loaded GIF; ECHO goes back to its own eyes. */
+    private fun gifClear() {
+        val wasStreaming = streaming
+        gifStop()
+        converter?.cancelled = true
+        frames = emptyList()
+        loadedSrc = Src.PAD
+        src = Src.PAD
+        playName = ""
+        frameIdx = 0
+        previewGif = false
+        vidBar.progress = 0
+        vidText.text = "Nothing loaded"
+        activeEmo = null
+        gifPreview.setFrame(idleFrame)
+        gifPreviewInfo.text = "Cleared"
+        if (ble.state == BleClient.State.AUTHED) ble.command("MOOD:IDLE")
+        if (wasStreaming) toast("Stopped: ECHO shows its normal eyes again")
+        updatePlayUi(true)
+        updateGifUi()
+        updateHomeUi()
+    }
+
+    /** The preview box plays the converted GIF at the chosen speed; while streaming it follows the real frame on ECHO. */
+    private val previewTick = object : Runnable {
+        override fun run() {
+            if (!previewRunning) return
+            if (previewGif && frames.isNotEmpty()) {
+                if (!streaming) frameIdx = (frameIdx + 1) % frames.size
+                val f = frames[frameIdx.coerceIn(0, frames.size - 1)]
+                gifPreview.setFrame(if (invertFrames) Anim.invert(f) else f)
+                gifPreviewInfo.text = "GIF  $playName\nframe ${frameIdx + 1} / ${frames.size}   $playFps fps"
+            }
+            h.postDelayed(this, (1000L / playFps.coerceAtLeast(1)).coerceAtLeast(60L))
+        }
+    }
+
+    private fun startPreview() {
+        if (previewRunning) return
+        previewRunning = true
+        syncGifSliders()
+        updateGifUi()
+        h.post(previewTick)
+    }
+
+    private fun stopPreview() {
+        previewRunning = false
+        h.removeCallbacks(previewTick)
+    }
+
+    // ------------------------------------------------------------------ Settings and sensors tab
+    private val dots = LinkedHashMap<String, View>()
+    private lateinit var sensorNote: TextView
+    private lateinit var autoBtn: Button
+    private lateinit var linkInfo: TextView
+
+    private fun sensorDot(key: String, name: String, pin: String): View {
+        val d = View(this)
+        d.background = oval(SENSOR_OFF)
+        val n = label(name, 13f, TXT, bold = true)
+        n.gravity = Gravity.CENTER
+        val p = label(pin, 10f, DIM)
+        p.gravity = Gravity.CENTER
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.gravity = Gravity.CENTER_HORIZONTAL
+        col.setPadding(0, dp(6), 0, dp(6))
+        col.addView(d, LinearLayout.LayoutParams(dp(26), dp(26)))
+        col.addView(n, LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(6) })
+        col.addView(p)
+        dots[key] = d
+        return col
+    }
+
+    private fun oval(color: Int): android.graphics.drawable.GradientDrawable =
+        android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(color) }
+
+    private fun buildSettings(): View {
+        val v = vbox()
+        v.addView(section("Touch sensors and buttons"))
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        val list = listOf(
+            Triple("t1", "1", "Top  GPIO 3"), Triple("t2", "2", "Left  GPIO 4"), Triple("t3", "3", "Right  GPIO 5"),
+            Triple("b1", "B1", "Next  GPIO 0"), Triple("b2", "B2", "Select  GPIO 1")
+        )
+        for ((k, n, p) in list) row.addView(sensorDot(k, n, p), LinearLayout.LayoutParams(0, WRAP, 1f))
+        sensorNote = label("", 12f, DIM)
+        v.addView(card(row, sensorNote).also { it.glow(ACCENT, 6) })
+
+        v.addView(section("Connection"))
+        linkInfo = label("", 13f, TXT, mono = true)
+        v.addView(card(linkInfo))
+        autoBtn = btn("") { toggleAuto() }
+        v.addView(autoBtn, LinearLayout.LayoutParams(MATCH, WRAP))
+        v.addView(hbox(
+            btn("Pair new device", ACCENT_BG) { showPage(PG_CONNECT); startScan() },
+            btn("Forget this ECHO", DANGER_BG) { confirmForget() }
+        ))
+
+        v.addView(section("ECHO"))
+        v.addView(btn("Replay boot animation") { playBoot() }, LinearLayout.LayoutParams(MATCH, WRAP))
+
+        v.addView(section("More"))
+        v.addView(btn("More controls: mood, timer, music, touch mapper, routine  \u203A") { showPage(PG_MORE) }, LinearLayout.LayoutParams(MATCH, WRAP))
+        v.addView(btn("Storage and files  \u203A") { showPage(PG_STORAGE) }, LinearLayout.LayoutParams(MATCH, WRAP))
+        v.addView(btn("Firmware update  \u203A") { showPage(PG_UPDATE) }, LinearLayout.LayoutParams(MATCH, WRAP))
+        v.addView(btn("Pairing, app secret and log  \u203A") { showPage(PG_CONNECT) }, LinearLayout.LayoutParams(MATCH, WRAP))
+        updateSettingsUi()
+        return v
+    }
+
+    private fun toggleAuto() {
+        val echo = application as EchoApp
+        val on = !prefs.getBoolean("auto", true)
+        prefs.edit().putBoolean("auto", on).apply()
+        if (on) echo.autoLink.start() else echo.autoLink.stop()
+        updateSettingsUi()
+        updatePill()
+    }
+
+    private fun confirmForget() {
+        if (prefs.getString("last", null) == null) { toast("No ECHO is remembered"); return }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Forget this ECHO?")
+            .setMessage("The app disconnects, removes the pairing and stops looking for it. You can pair it again any time.")
+            .setPositiveButton("Forget") { _, _ ->
+                val removed = (application as EchoApp).forgetDevice()
+                toast(if (removed) "Forgotten. Also remove it in system Bluetooth settings if the scan still fails" else "Forgotten in the app")
+                updateSettingsUi()
+                updatePill()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun playBoot() {
+        if (!authed()) return
+        val ver = status?.version ?: ""
+        if (ver.isNotEmpty() && !Emotions.supported(ver)) { toast("The boot animation replay needs firmware 1.6.0"); return }
+        ble.command(Emotions.BOOT)
+        toast("Playing the boot animation on ECHO")
+    }
+
+    private fun updateSettingsUi() {
+        if (!::autoBtn.isInitialized) return
+        val auto = prefs.getBoolean("auto", true)
+        autoBtn.text = "Auto-connect: " + if (auto) "ON" else "OFF"
+        val last = prefs.getString("last", null)
+        linkInfo.text = (if (last != null) "remembered  $last" else "no ECHO remembered yet") + "\n" +
+            "app secret  " + (prefs.getString("secret", DEFAULT_SECRET) ?: DEFAULT_SECRET).map { '*' }.joinToString("")
+        updateSensors()
+    }
+
+    private fun updateSensors() {
+        if (dots.isEmpty()) return
+        val linked = ble.state == BleClient.State.AUTHED
+        val live = linked && tel.gotIo && System.currentTimeMillis() - lastTelAt < 7000
+        val bits = listOf("t1" to 1, "t2" to 2, "t3" to 4, "b1" to 8, "b2" to 16)
+        for ((k, bit) in bits) {
+            val c = when {
+                !live -> SENSOR_OFF
+                tel.pin(bit) -> ACCENT
+                else -> SENSOR_IDLE
+            }
+            dots[k]?.background = oval(c)
+            dots[k]?.let { if (live && tel.pin(bit)) it.glow(ACCENT, 8) else it.elevation = 0f }
+        }
+        sensorNote.text = when {
+            !linked -> "Connect ECHO to see the sensors live."
+            monUnsupported -> "Live sensors need firmware 1.3.0 or newer."
+            !prefs.getBoolean("mon", true) -> "Live data is paused (More controls > Device monitor)."
+            !live -> "Waiting for data..."
+            else -> "LIVE: touch a sensor or press a button on ECHO."
+        }
+    }
+
+    // ------------------------------------------------------------------ More controls (the old Control tab)
     private fun buildControl(): View {
         val v = vbox()
         v.addView(section("Status"))
@@ -684,12 +1267,13 @@ class MainActivity : Activity(), BleClient.Listener {
         v.addView(fpsText)
         fpsBar = SeekBar(this)
         tint(fpsBar)
-        fpsBar.max = 15                       // 10 .. 25 fps
-        fpsBar.progress = playFps - 10
+        fpsBar.max = 17                       // 8 .. 25 fps
+        fpsBar.progress = playFps - 8
         fpsBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                playFps = 10 + progress
+                playFps = 8 + progress
                 fpsText.text = "FPS: $playFps"
+                syncGifSliders()
             }
             override fun onStartTrackingTouch(sb: SeekBar?) {}
             override fun onStopTrackingTouch(sb: SeekBar?) {}
@@ -923,6 +1507,8 @@ class MainActivity : Activity(), BleClient.Listener {
     private fun toggleDither() {
         ditherVideo = !ditherVideo
         ditherBtn.text = if (ditherVideo) "Dither: on" else "Dither: off (threshold)"
+        if (::gifDitherBtn.isInitialized) gifDitherBtn.text = if (ditherVideo) "Dither: on" else "Dither: off"
+        toast("Dither applies to the next file you pick")
     }
 
     // ----- video
@@ -936,6 +1522,7 @@ class MainActivity : Activity(), BleClient.Listener {
             { done, total ->
                 vidBar.progress = if (total > 0) done * 100 / total else 0
                 vidText.text = "Converting $done / $total frames"
+                updateGifUi()
             },
             { fr, note, err ->
                 converter = null
@@ -951,7 +1538,7 @@ class MainActivity : Activity(), BleClient.Listener {
                     frameIdx = 0
                     playing = false
                     frameDirty = true
-                    fpsBar.progress = fps - 10          // plays at the speed it was converted for
+                    fpsBar.progress = fps - 8           // plays at the speed it was converted for
                     vidBar.progress = 100
                     vidText.text = "${fr.size} frames at $fps fps" + (if (note != null) "\n$note" else "")
                     updatePlayUi(true)
@@ -972,6 +1559,7 @@ class MainActivity : Activity(), BleClient.Listener {
             { done, total ->
                 vidBar.progress = if (total > 0) done * 100 / total else 0
                 vidText.text = "Converting $done / $total frames"
+                updateGifUi()
             },
             { fr, note, err ->
                 converter = null
@@ -979,6 +1567,7 @@ class MainActivity : Activity(), BleClient.Listener {
                 if (err != null) {
                     vidText.text = err
                     toast(err)
+                    updateGifUi()
                 } else {
                     frames = fr
                     loadedSrc = Src.VIDEO
@@ -987,7 +1576,8 @@ class MainActivity : Activity(), BleClient.Listener {
                     frameIdx = 0
                     playing = false
                     frameDirty = true
-                    fpsBar.progress = fps - 10
+                    previewGif = true
+                    fpsBar.progress = fps - 8
                     vidBar.progress = 100
                     vidText.text = "${fr.size} frames at $fps fps" + (if (note != null) "\n$note" else "")
                     updatePlayUi(true)
@@ -1024,6 +1614,7 @@ class MainActivity : Activity(), BleClient.Listener {
     }
 
     private fun updatePlayUi(resetBar: Boolean) {
+        updateGifUi()
         playBtn.text = if (playing) "Pause" else "Play"
         if (frames.isEmpty()) {
             playInfo.text = "Nothing loaded"
@@ -1349,8 +1940,19 @@ class MainActivity : Activity(), BleClient.Listener {
 
     // ------------------------------------------------------------------ BleClient.Listener
     override fun onState(s: BleClient.State, msg: String) {
-        barText.text = "● ${s.name.lowercase()}: $msg"
+        barText.text = msg
         barText.setTextColor(if (s == BleClient.State.AUTHED) ACCENT else DIM)
+        if (s == BleClient.State.AUTHED) {
+            linkLost = false
+        } else if (lastState == BleClient.State.AUTHED && !ble.userDisconnected) {
+            linkLost = true                                  // dropped by itself: show "Reconnecting..."
+        } else if (ble.userDisconnected) {
+            linkLost = false
+        }
+        lastState = s
+        if (s != BleClient.State.AUTHED) brightSent = false
+        if (s != BleClient.State.AUTHED) { rssiNow = 0; cycleStop() }
+        updatePill()
         if (s == BleClient.State.AUTHED) {
             // the clock is set by EchoApp right after login, also when this screen is closed
             if (Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("askedNotif", false) &&
@@ -1370,6 +1972,8 @@ class MainActivity : Activity(), BleClient.Listener {
         updateTmapUi()
         updateMon()
         updateMusicUi()
+        updateHomeUi()
+        updateSettingsUi()
     }
 
     // ------------------------------------------------------------------ Touch mapper (FW 1.5.0)
@@ -1379,7 +1983,7 @@ class MainActivity : Activity(), BleClient.Listener {
             return false
         }
         if (!TouchMap.supported(status?.version)) {
-            toast("The touch mapper needs firmware 1.5.0 (Update tab)")
+            toast("The touch mapper needs firmware 1.5.0 (Settings > Firmware update)")
             return false
         }
         return true
@@ -1419,7 +2023,7 @@ class MainActivity : Activity(), BleClient.Listener {
         }
         tmapInfo.text = when {
             ble.state != BleClient.State.AUTHED -> "Connect to ECHO to read and change the touch actions."
-            !TouchMap.supported(status?.version) -> "Needs firmware 1.5.0 (Update tab)."
+            !TouchMap.supported(status?.version) -> "Needs firmware 1.5.0 (Settings > Firmware update)."
             tmapState.isEmpty() -> "Reading from the pet..."
             else -> "Saved on the pet."
         }
@@ -1457,7 +2061,7 @@ class MainActivity : Activity(), BleClient.Listener {
         if (ver.isNotEmpty()) monUnsupported = !Telemetry.fwAtLeast(ver, 1, 3, 0)
         val enabled = prefs.getBoolean("mon", true)
         monitor.setPaused(!enabled)
-        val want = resumed && currentPage == 1 && linked && enabled && !monUnsupported
+        val want = resumed && (currentPage == PG_SET || currentPage == PG_MORE) && linked && enabled && !monUnsupported
         if (want != monWanted) {
             monWanted = want
             h.removeCallbacks(monTick)
@@ -1470,8 +2074,8 @@ class MainActivity : Activity(), BleClient.Listener {
         if (!::monitor.isInitialized) return
         val now = System.currentTimeMillis()
         when {
-            ble.state != BleClient.State.AUTHED -> monitor.setState("Not connected (Connect tab)", false)
-            monUnsupported -> monitor.setState("Needs firmware 1.3.0 (Update tab)", false)
+            ble.state != BleClient.State.AUTHED -> monitor.setState("Not connected (tap the status pill)", false)
+            monUnsupported -> monitor.setState("Needs firmware 1.3.0 (Settings > Firmware update)", false)
             !prefs.getBoolean("mon", true) -> monitor.setState("Paused by you", false)
             tel.gotIo && tel.asleep -> monitor.setState("Paused: the pet is asleep", false)
             now - lastTelAt > 7000 -> monitor.setState("Waiting for data...", false)
@@ -1485,6 +2089,7 @@ class MainActivity : Activity(), BleClient.Listener {
         lastTelAt = System.currentTimeMillis()
         monitor.render(n)
         refreshMonState()
+        updateSensors()
     }
 
     override fun onScanResult(d: BluetoothDevice, rssi: Int) {
@@ -1498,7 +2103,11 @@ class MainActivity : Activity(), BleClient.Listener {
         )
     }
 
-    override fun onRssi(rssi: Int) = renderStatus()
+    override fun onRssi(rssi: Int) {
+        rssiNow = rssi
+        renderStatus()
+        updateHomeUi()
+    }
 
     override fun onCmd(text: String) {
         if (text.startsWith("TMAP:")) {   // the pet's touch map
@@ -1514,6 +2123,9 @@ class MainActivity : Activity(), BleClient.Listener {
             return
         }
         if (!text.startsWith("OK:MON")) addLog("< $text")   // the 5 s keep-alive would flood the log
+        Emotions.fromReply(text)?.let { activeEmo = it; updateHomeUi(); return }
+        if (text == "OK:EMO:OFF") { activeEmo = null; updateHomeUi(); return }
+        if (text == "OK:BOOT" || text.startsWith("OK:BRIGHT")) return
         uploader?.onMessage(text)
         when {
             text.startsWith("OK:STREAM_START") -> startStreamLoop()
@@ -1563,6 +2175,13 @@ class MainActivity : Activity(), BleClient.Listener {
     override fun onStatus(json: String) {
         val s = StatusInfo.parse(json) ?: return
         status = s
+        activeEmo = Emotions.fromMood(s.mood)
+        if (!brightSent && ble.state == BleClient.State.AUTHED && Emotions.supported(s.version)) {
+            brightSent = true
+            val b = prefs.getInt("bright", 100)
+            if (b in 5..99) ble.command("BRIGHT:$b")         // the pet does not remember the brightness, the app does
+        }
+        updateHomeUi()
         if (s.version.isNotEmpty() && verEdit.text.toString() == "1.0.0") verEdit.setText(s.version)
         renderStatus()
         if (!tmapSynced && ble.state == BleClient.State.AUTHED && TouchMap.supported(s.version)) {

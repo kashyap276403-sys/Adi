@@ -2,7 +2,11 @@ package com.adi.pet
 
 import android.Manifest
 import android.app.Application
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
@@ -44,6 +48,8 @@ class EchoApp : Application(), BleClient.Listener {
         private set
     val mux = ListenerMux()
     lateinit var prefs: SharedPreferences
+        private set
+    lateinit var autoLink: AutoLink
         private set
 
     @Volatile var rssi: Int = 0       // dBm, 0 = unknown
@@ -126,7 +132,7 @@ class EchoApp : Application(), BleClient.Listener {
         !NowPlaying.isEnabled(this) -> "Notification access is off: allow it so ECHO OS can see the song"
         !music.enabled -> "Auto-sync is off"
         ble.state != BleClient.State.AUTHED -> "ECHO is not connected"
-        musicUnsupported -> "ECHO needs firmware 1.4.0 (Update tab)"
+        musicUnsupported -> "ECHO needs firmware 1.4.0 (Settings > Firmware update)"
         musicBlocked -> "The live stream is using the pet's screen"
         music.hasSomething && music.isPlaying -> "Showing on ECHO"
         music.hasSomething -> "Paused on ECHO"
@@ -140,6 +146,7 @@ class EchoApp : Application(), BleClient.Listener {
 
     override fun onCmd(text: String) {
         val now = SystemClock.elapsedRealtime()
+        if (text.startsWith("ERR:") && text.contains("AUTH")) autoLink.stop()   // wrong PIN: do not hammer the pet
         when {
             text == "EVT:MUS_TOGGLE" -> NowPlaying.togglePlayPause()   // SELECT on the pet = play/pause on the phone
             text == "EVT:MUS_EXIT" -> music.petExited()
@@ -173,6 +180,13 @@ class EchoApp : Application(), BleClient.Listener {
         ble = BleClient(this)
         ble.listener = mux
         mux.add(this)
+        autoLink = AutoLink(this, ble, prefs)
+        // Bluetooth switched on while the app is open or in the background: look for ECHO again
+        registerReceiver(object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                if (i.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1) == BluetoothAdapter.STATE_ON) autoLink.start()
+            }
+        }, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
         // the saved secret is still the old default on an updated install: move it to the new PIN once
         if (!prefs.getBoolean("pin_276403", false)) {
             val cur = prefs.getString("secret", null)
@@ -184,6 +198,7 @@ class EchoApp : Application(), BleClient.Listener {
     }
 
     override fun onState(s: BleClient.State, msg: String) {
+        autoLink.onBleState(s)
         music.reset()                    // a new link: the pet knows nothing about the song yet
         musicBlocked = false
         musicRetryAt = 0
@@ -214,9 +229,18 @@ class EchoApp : Application(), BleClient.Listener {
         if (ble.state != BleClient.State.IDLE) return
         if (!hasBtPermissions(this) || !ble.isBluetoothOn()) return
         if (!prefs.getBoolean("auto", true)) return
-        val addr = prefs.getString("last", null) ?: return
-        val d = ble.deviceFor(addr) ?: return
-        ble.connectBackground(d, prefs.getString("secret", DEFAULT_SECRET) ?: DEFAULT_SECRET)
+        autoLink.start()      // scans for the saved ECHO and connects the moment it is seen, retries with a short back-off
+    }
+
+    /** "Forget this ECHO": removes the pairing and the saved address, the app stops looking for it. */
+    fun forgetDevice(): Boolean {
+        val addr = prefs.getString("last", null)
+        val d = if (addr != null) ble.deviceFor(addr) else null
+        autoLink.stop()
+        ble.disconnect()
+        val removed = d != null && ble.forgetBond(d)
+        prefs.edit().remove("last").apply()
+        return removed
     }
 
     /** Sends a command only if the pet is logged in (used by the notification mirror). */

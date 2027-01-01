@@ -73,7 +73,7 @@
 #define APP_STRM_UUID     "a1d1c0de-0005-4e7b-9a30-5d3b0c9e1a00"   // write no response
 #define APP_OCTL_UUID     "a1d1c0de-0006-4e7b-9a30-5d3b0c9e1a00"   // write + notify
 #define APP_ODAT_UUID     "a1d1c0de-0007-4e7b-9a30-5d3b0c9e1a00"   // write no response
-#define FW_VERSION        "1.5.0"
+#define FW_VERSION        "1.6.0"
 #define BLE_PASSKEY       276403UL          // pairing passkey, same as ECHO_PIN_CODE
 #define APP_SECRET        ECHO_PIN_CODE     // app level AUTH:<secret>
 #define BAT_MIN_WIFI_PCT  10
@@ -102,12 +102,15 @@ static inline void tagFeed(TagScan& t, const uint8_t* d, size_t n) {
 enum Mood : uint8_t {
   MOOD_IDLE, MOOD_HAPPY, MOOD_SURPRISED, MOOD_DIZZY, MOOD_ANGRY, MOOD_LOOK_LEFT,
   MOOD_LOOK_RIGHT, MOOD_WINK, MOOD_WHISTLE, MOOD_TICKLE, MOOD_SLEEP, MOOD_DJ, MOOD_BROW,
+  // firmware 1.6.0: the 15 emotions, selected with EMO:<NAME> (faces come from emotions.h)
+  MOOD_E_ANGRY, MOOD_E_FRUSTRATED, MOOD_E_UNIMPRESSED, MOOD_E_SLEEPY, MOOD_E_SUSPICIOUS, MOOD_E_SQUINT, MOOD_E_FURIOUS, MOOD_E_FOCUSED, MOOD_E_ANNOYED, MOOD_E_SKEPTIC, MOOD_E_SAD, MOOD_E_WORRIED, MOOD_E_SCARED, MOOD_E_GLEE, MOOD_E_HAPPY,
   MOOD_COUNT
 };
 
 static const char* const MOOD_NAMES[MOOD_COUNT] = {
   "IDLE", "HAPPY", "SURPRISED", "DIZZY", "ANGRY", "LOOK_LEFT",
-  "LOOK_RIGHT", "WINK", "WHISTLE", "TICKLE", "SLEEP", "DJ", "BROW"
+  "LOOK_RIGHT", "WINK", "WHISTLE", "TICKLE", "SLEEP", "DJ", "BROW",
+  "E_ANGRY", "E_FRUSTRATED", "E_UNIMPRESSED", "E_SLEEPY", "E_SUSPICIOUS", "E_SQUINT", "E_FURIOUS", "E_FOCUSED", "E_ANNOYED", "E_SKEPTIC", "E_SAD", "E_WORRIED", "E_SCARED", "E_GLEE", "E_HAPPY"
 };
 
 enum WifiRequest : uint8_t { WIFI_REQ_NONE, WIFI_REQ_ON, WIFI_REQ_OFF };
@@ -115,6 +118,8 @@ enum WifiRequest : uint8_t { WIFI_REQ_NONE, WIFI_REQ_ON, WIFI_REQ_OFF };
 struct EchoState {
   // Face
   Mood mood = MOOD_IDLE;
+  uint8_t userContrast = 0xCF;        // BRIGHT:<5-100> from the app (not saved, the app sends it again on every connect)
+  volatile bool bootReplay = false;   // BOOT command: main loop plays the boot animation once
   uint32_t moodUntil = 0;
   uint32_t lastActivity = 0;
   char popup[64] = "";

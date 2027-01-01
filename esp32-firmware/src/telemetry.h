@@ -148,7 +148,7 @@ static inline int telBuildLive(char* b, size_t cap, uint32_t now, int rssi, unsi
 }
 
 static inline int telBuildIo(char* b, size_t cap, uint32_t now, bool asleep) {
-  uint8_t contrast = G.screenOff ? 0 : (G.dimmed ? OLED_CONTRAST_DIM : TEL_CONTRAST_FULL);
+  uint8_t contrast = G.screenOff ? 0 : (G.dimmed ? OLED_CONTRAST_DIM : G.userContrast);
   int n = snprintf(b, cap,
                    "{\"t\":2,\"io\":%u,\"tn\":[%u,%u,%u],\"scr\":\"%s\",\"pg\":\"%s\",\"md\":\"%s\",\"ct\":%u,\"sl\":%d,\"ol\":%d}",
                    (unsigned)T.io, (unsigned)T.taps[0], (unsigned)T.taps[1], (unsigned)T.taps[2], SCREEN_NAMES[screen],

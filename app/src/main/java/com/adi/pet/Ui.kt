@@ -17,14 +17,14 @@ import android.widget.ProgressBar
 import android.widget.TextView
 
 // AMOLED pitch black + liquid glass: translucent white layers on #000000, glowing cyan/blue accents.
-val BG: Int = Color.parseColor("#000000")
-val GLASS_TOP: Int = Color.parseColor("#26FFFFFF")
-val GLASS_BOTTOM: Int = Color.parseColor("#0DFFFFFF")
-val GLASS_EDGE: Int = Color.parseColor("#33FFFFFF")
-val CARD: Int = Color.parseColor("#14FFFFFF")
-val ACCENT: Int = Color.parseColor("#22D3EE")
+val BG: Int = Color.parseColor("#0B0F17")
+val GLASS_TOP: Int = Color.parseColor("#1A2335")
+val GLASS_BOTTOM: Int = Color.parseColor("#141B29")
+val GLASS_EDGE: Int = Color.parseColor("#26324A")
+val CARD: Int = Color.parseColor("#141B29")
+val ACCENT: Int = Color.parseColor("#00E5FF")
 val ACCENT2: Int = Color.parseColor("#3B82F6")
-val ACCENT_BG: Int = Color.parseColor("#3322D3EE")
+val ACCENT_BG: Int = Color.parseColor("#3300E5FF")
 val TXT: Int = Color.parseColor("#F2F6FA")
 val DIM: Int = Color.parseColor("#8A96A8")
 val DANGER: Int = Color.parseColor("#FF6B7A")
@@ -102,7 +102,7 @@ fun Context.btn(text: String, color: Int = CARD, onClick: () -> Unit): Button = 
     stateListAnimator = null
     val edge = when (color) {
         DANGER_BG -> Color.parseColor("#88FF3B5C")
-        ACCENT_BG -> Color.parseColor("#9922D3EE")
+        ACCENT_BG -> Color.parseColor("#9900E5FF")
         else -> GLASS_EDGE
     }
     background = glass(14, if (color == CARD) 0 else color, edge)

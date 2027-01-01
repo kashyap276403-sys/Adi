@@ -47,7 +47,7 @@ class DrawView(ctx: Context) : View(ctx) {
             for (i in 1 until Proto.W / 2) c.drawRect(i * 2 * cell - 0.5f, 0f, i * 2 * cell + 0.5f, height.toFloat(), paint)
             for (i in 1 until Proto.H / 2) c.drawRect(0f, i * 2 * cell - 0.5f, width.toFloat(), i * 2 * cell + 0.5f, paint)
         }
-        paint.color = Color.parseColor("#6622D3EE")
+        paint.color = Color.parseColor("#6600E5FF")
         paint.style = Paint.Style.STROKE
         c.drawRect(0f, 0f, width.toFloat() - 1f, height.toFloat() - 1f, paint)
         paint.style = Paint.Style.FILL

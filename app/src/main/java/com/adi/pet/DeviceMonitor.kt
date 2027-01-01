@@ -170,7 +170,7 @@ class DeviceMonitor(
         if (pillState[p] == on) return
         pillState[p] = on
         if (on) {
-            p.box.background = ctx.glass(14, Color.parseColor("#6622D3EE"), ACCENT)
+            p.box.background = ctx.glass(14, Color.parseColor("#6600E5FF"), ACCENT)
             p.box.glow(ACCENT, 10)
             p.name.setTextColor(ACCENT)
             p.name.setShadowLayer(ctx.dp(8).toFloat(), 0f, 0f, ACCENT)

@@ -57,3 +57,9 @@ Locally: `gradle assembleDebug` (Android SDK 34, Gradle 8.9), `pio run -d esp32-
 ## Status
 
 Not built or run on real hardware. The firmware was syntax-checked on a PC against stub headers and the NimBLE 1.4.3 signatures were verified against the real headers, but neither PlatformIO nor Gradle ran in the environment that wrote this. Expect small fixes after the first CI run and the first flash.
+
+### New in 1.6.0
+- **15 emotions** on the pet (`EMO:<NAME>`), one tap in the app, instant (text command only).
+- **Connect faster**: the app scans for your remembered ECHO on launch, retries every 1.5-3 s, and a header pill shows Scanning / Connected / Reconnecting. The pet asks for a 7.5-15 ms connection interval.
+- **GIF and Emoji tab**: cyan 128x64 live preview, 1-bit converted GIFs sent at 8-12 fps, progress bar, STOP and CLEAR, brightness slider.
+- **Settings tab**: live touch (1, 2, 3) and button (B1, B2) dots, auto-connect switch, replay boot animation, pair or forget the device.

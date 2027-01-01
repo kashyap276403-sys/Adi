@@ -3,6 +3,7 @@
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
 #include "config.h"
+#include "emotions.h"
 
 static const int EYE_LX = 38;
 static const int EYE_RX = 90;
@@ -103,6 +104,7 @@ static inline void drawFace(Adafruit_SSD1306& d) {
   uint32_t now = millis();
   updateAnim();
   Mood m = G.mood;
+  if (m < MOOD_E_ANGRY || m > MOOD_E_HAPPY) emoLeave();   // the 15 emotions keep their spring state only while they are on screen
   int ox = 0, oy = 0;
 
   switch (m) {
@@ -266,6 +268,11 @@ static inline void drawFace(Adafruit_SSD1306& d) {
       d.fillTriangle(52, 46, 76, 46, 64, 60, SSD1306_WHITE);
       break;
     }
+    case MOOD_E_ANGRY: case MOOD_E_FRUSTRATED: case MOOD_E_UNIMPRESSED: case MOOD_E_SLEEPY: case MOOD_E_SUSPICIOUS:
+    case MOOD_E_SQUINT: case MOOD_E_FURIOUS: case MOOD_E_FOCUSED: case MOOD_E_ANNOYED: case MOOD_E_SKEPTIC:
+    case MOOD_E_SAD: case MOOD_E_WORRIED: case MOOD_E_SCARED: case MOOD_E_GLEE: case MOOD_E_HAPPY:
+      emoDraw(d, (uint8_t)(m - MOOD_E_ANGRY), now);
+      break;
     case MOOD_COUNT:
       break;
   }

@@ -344,3 +344,25 @@ Rules: the mapper works on every home page. Fixed page roles win over their slot
 ## 18. Boot animation (firmware 1.5.x)
 
 `boot_anim.h` provides `playEchoBootAnimation(Adafruit_SSD1306&)`: orb + pulse ring, laser/diagonal sweep with sparks, then E-C-H-O slide-lock with `OS v<major.minor>` (from `FW_VERSION`) and a loading pulse bar (about 2.7 s, time based). It ends with a collapse to black; the normal idle eyes then start from `loop()`. A custom `/boot.bin` uploaded from the app still takes priority. No pinout, PIN or Wi-Fi changes.
+
+## 19. Firmware 1.6.0: emotions, boot replay, brightness, faster link
+
+New commands on the CMD characteristic (same queue, same `OK:` / `ERR:` replies). No new characteristic, so the phone's cached GATT table keeps working.
+
+| Command | Reply | What it does |
+|---|---|---|
+| `EMO:<NAME>[:seconds]` | `OK:EMO:<NAME>` | Shows one of the 15 emotions and holds it (default 60 s, `0` = about a day). Wakes the pet and goes to the home screen. |
+| `EMO:OFF` | `OK:EMO:OFF` | Back to the normal eyes (`MOOD:IDLE` does the same on every version). |
+| `BOOT` | `OK:BOOT` | Plays the boot animation once (the main loop runs it, about 3 s). |
+| `BRIGHT:<5-100>` | `OK:BRIGHT:<n>` | OLED brightness in percent. Not stored on the pet: the app sends it again after each connect. |
+
+Emotion names, in this order: `ANGRY FRUSTRATED UNIMPRESSED SLEEPY SUSPICIOUS SQUINT FURIOUS FOCUSED ANNOYED SKEPTIC SAD WORRIED SCARED GLEE HAPPY`.
+In the status JSON an emotion appears as `mood":"E_<NAME>"`.
+Errors: `ERR:BAD_ARG:EMO|BRIGHT`, `ERR:BUSY_STREAM:EMO|BOOT`, `ERR:BUSY_OTA:EMO|BOOT`.
+
+The connection interval the pet asks for is now 7.5-15 ms (was 15-30 ms).
+
+### App 1.6 (connection and screens)
+- Auto-connect: on launch the app scans for the remembered ECHO address (8 s windows, LOW_LATENCY) and connects the moment it is seen. Pause between tries: 1.5 s, growing by a quarter up to 3 s (slower in the background). It stays quiet after "Disconnect" or a wrong PIN.
+- Header pill: Scanning... (amber pulse), Connecting..., Connected, Reconnecting..., Disconnected, Wrong PIN, Bluetooth off, Pair ECHO. A tap connects at once.
+- Tabs: Control (live card + 15 emotions), GIF and Emoji (gallery, cyan preview, 8-12 fps, brightness, Send / STOP / CLEAR), Settings (live sensors, auto-connect, pair/forget, boot replay). Storage, Update, Pairing and the old Control and Stream screens open from Settings / the GIF tab.

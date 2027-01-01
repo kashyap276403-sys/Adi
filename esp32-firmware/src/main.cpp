@@ -455,6 +455,10 @@ static void render() {
       display.ssd1306_command(OLED_CONTRAST_DIM);
     } else {
       display.dim(false);
+      if (G.userContrast != 0xCF) {           // back to the brightness the app asked for
+        display.ssd1306_command(SSD1306_SETCONTRAST);
+        display.ssd1306_command(G.userContrast);
+      }
     }
   }
   if (animOn && !G.alarmRinging) {   // stored animation from /anim.bin
@@ -537,6 +541,11 @@ void loop() {
   }
 
   if (G.battCutoff && !G.bleOta) enterDeepSleep(true);
+
+  if (G.bootReplay) {                                   // BOOT command: play the boot animation once, then the eyes carry on
+    G.bootReplay = false;
+    if (!G.streaming && !G.screenOff && !G.bleOta) playEchoBootAnimation(display);
+  }
 
   telemPoll(millis());
   handleButtons();

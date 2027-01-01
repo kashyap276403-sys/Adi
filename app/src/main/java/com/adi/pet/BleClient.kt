@@ -147,6 +147,70 @@ class BleClient(private val ctx: Context) {
         h.postDelayed({ if (state == State.SCANNING) stopScan() }, 12000)
     }
 
+    // ---- automatic search for one known ECHO (AutoLink) ----
+    private var autoScanCb: ScanCallback? = null
+    private val autoScanEnd = Runnable {
+        if (autoScanCb != null) {
+            stopAutoScan()
+            if (state == State.SCANNING) setState(State.IDLE, "ECHO not in range")
+        }
+    }
+
+    /** True once the pet refused the app secret: automatic retries must stop (the pet locks out after 3 wrong tries). */
+    val authFailed: Boolean get() = noRetry
+
+    /**
+     * One scan window for the device with [address]. [found] runs the moment its advertisement is seen. When the window
+     * ends without a hit the state goes back to IDLE, which is the signal for AutoLink to wait and try again.
+     */
+    fun scanForDevice(address: String, windowMs: Long, found: (BluetoothDevice) -> Unit) {
+        val scanner = adapter?.bluetoothLeScanner
+        if (scanner == null) {
+            setState(State.IDLE, "Bluetooth is off")
+            return
+        }
+        stopAutoScan()
+        userDisc = false                       // automatic mode: a lost link may be retried
+        val filter = ScanFilter.Builder().setDeviceAddress(address).build()
+        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+        val cb = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                if (autoScanCb !== this) return
+                stopAutoScan()
+                found(result.device)
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                if (autoScanCb !== this) return
+                log("auto scan failed ($errorCode)")
+                stopAutoScan()
+                setState(State.IDLE, "Scan failed")
+            }
+        }
+        autoScanCb = cb
+        try {
+            scanner.startScan(listOf(filter), settings, cb)
+        } catch (e: Exception) {
+            autoScanCb = null
+            setState(State.IDLE, "Scan failed")
+            return
+        }
+        setState(State.SCANNING, "Scanning...")
+        h.removeCallbacks(autoScanEnd)
+        h.postDelayed(autoScanEnd, windowMs)
+    }
+
+    fun stopAutoScan() {
+        h.removeCallbacks(autoScanEnd)
+        val cb = autoScanCb ?: return
+        autoScanCb = null
+        try {
+            adapter?.bluetoothLeScanner?.stopScan(cb)
+        } catch (e: Exception) {
+            // ignore
+        }
+    }
+
     fun stopScan() {
         try {
             adapter?.bluetoothLeScanner?.stopScan(scanCb)
